@@ -67,7 +67,7 @@ DEFAULTS = {
         "_doc_workflow_context": "Record the session-log slice each agent turn considered, at the end of the turn; requires workflow collection. Saved history is retained.",
     },
     "hooks": {
-        "_doc": "Install these harness hook groups in Claude Code and Codex settings. Unrelated hooks are preserved.",
+        "_doc": "Harness hook plugins the dispatcher runs; each switch applies on the next event. Installing hooks no longer depends on these: the installer always writes one dispatcher entry per event and preserves unrelated hooks.",
         "session_startup": True,
         "workflow_audit": True,
         "workflow_gate": True,
@@ -77,6 +77,12 @@ DEFAULTS = {
         "session_log_cleanup": True,
         "retrieval_reminder": True,
         "phase_guard": True,
+        "jev_effort": True,
+        "jev_failure": True,
+        "jev_handoff": True,
+        "_doc_jev_effort": "Jev effort check: advice on reasoning effort for each new prompt.",
+        "_doc_jev_failure": "Jev failure check: next-step advice after a failed command.",
+        "_doc_jev_handoff": "Jev handoff check at the end of each turn; recorded only.",
     },
     "workflow": {
         "_doc": "Todo gate mode for every agent's hooks. audit records prompts, plans, tool calls and checks but denies nothing; enforce requires plans and decision checkpoints. A .harness-enforce file at a project root enforces that project in audit mode.",
@@ -141,7 +147,7 @@ def validate(value: dict[str, Any]) -> dict[str, Any]:
     fields = {"typesafe": {"mode", "model", "checkpoints", "changed_at", "reason", "enforce_decisions", "decision_ttl_seconds", "min_confidence",
                            "context_request_limit", "read_only_commands", "read_only_tools"},
               "dispatch": {"enabled", "max_workers", "max_context_bytes", "timeout_seconds", "profiles"}, "telemetry": {"enabled", "jev", "workflow", "workflow_prompts", "workflow_context"},
-              "hooks": {"session_startup", "workflow_audit", "workflow_gate", "command_observer", "failure_tracking", "worktree_cleanup", "session_log_cleanup", "retrieval_reminder", "phase_guard"},
+              "hooks": {"session_startup", "workflow_audit", "workflow_gate", "command_observer", "failure_tracking", "worktree_cleanup", "session_log_cleanup", "retrieval_reminder", "phase_guard", "jev_effort", "jev_failure", "jev_handoff"},
               "sites": {"enabled", "url", "token_file"}, "workflow": {"todo_gate"}, "amp": {"enabled", "effort", "poll_seconds"}}
     for section, keys in fields.items():
         part = value.get(section)
@@ -234,6 +240,8 @@ def load(file: Path | None = None) -> dict[str, Any]:
         for section in SECTIONS:
             if isinstance(stored.get(section), dict):
                 if section == "dispatch" and stored[section].get("_doc") == "Reserved for automatic role dispatch; false keeps work with the main agent. Dispatcher not implemented yet.":
+                    stored[section]["_doc"] = DEFAULTS[section]["_doc"]
+                if section == "hooks" and stored[section].get("_doc") == "Install these harness hook groups in Claude Code and Codex settings. Unrelated hooks are preserved.":
                     stored[section]["_doc"] = DEFAULTS[section]["_doc"]
                 for key, default in DEFAULTS[section].items():
                     if key not in stored[section]:

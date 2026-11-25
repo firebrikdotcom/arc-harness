@@ -22,6 +22,19 @@ class Hooks(unittest.TestCase):
             hooks=json.loads(file.read_text())['hooks']['SessionStart'][0]['hooks']
             self.assertEqual(shlex.split(hooks[0]['command']),[str(launcher),'exec','scripts/session_hook.py','@root/scripts/hooks/auto-init.sh'])
             self.assertEqual(hooks[0]['timeout'],30);self.assertEqual(hooks[1]['command'],'echo unrelated')
+    def test_dispatcher_entries_are_pinned_through_the_launcher(self):
+        with tempfile.TemporaryDirectory() as d:
+            release=Path(d)/'release';launcher=Path(d)/'harness-runtime'
+            (release/'scripts').mkdir(parents=True);(release/'scripts/hook_dispatch.py').touch()
+            file=Path(d)/'hooks.json'
+            dispatch=lambda agent:{'matcher':'.*','hooks':[{'type':'command','command':'python3 "'+str(release/'scripts/hook_dispatch.py')+'" --agent '+agent,'timeout':45}]}
+            file.write_text(json.dumps({'hooks':{'PreToolUse':[dispatch('claude-code'),{'hooks':[{'command':'sh herdr-agent-state.sh'}]}],'Stop':[dispatch('codex')]}}))
+            installer.rewrite_hooks(file,release,launcher)
+            hooks=json.loads(file.read_text())['hooks']
+            self.assertEqual(shlex.split(hooks['PreToolUse'][0]['hooks'][0]['command']),[str(launcher),'exec','scripts/hook_dispatch.py','--agent','claude-code'])
+            self.assertEqual(shlex.split(hooks['Stop'][0]['hooks'][0]['command']),[str(launcher),'exec','scripts/hook_dispatch.py','--agent','codex'])
+            self.assertEqual(hooks['PreToolUse'][0]['hooks'][0]['timeout'],45)
+            self.assertEqual(hooks['PreToolUse'][1]['hooks'][0]['command'],'sh herdr-agent-state.sh')
     def test_unpublished_local_hook_additions_are_preserved(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d);release=base/'release';release.mkdir()

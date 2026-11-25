@@ -499,12 +499,38 @@ def hook(agent: str | None = None) -> int:
     except ValueError:
         return 0
     payload = json.loads(raw or "{}")
+    for line in collect(payload, agent):
+        print(line)
+    # The service delivery worker drains the queue; hook latency stays local.
+    return 0
+
+
+DENIAL_LIMIT = 1900
+
+
+def denial_reason(reasons) -> str | None:
+    """Why the harness refused a call, redacted and kept under the service's field limit."""
+    text = "\n".join(r.strip() for r in reasons if isinstance(r, str) and r.strip())
+    text = withhold_task_text(text, redact).strip()
+    if not text:
+        return None
+    if len(text.encode()) > DENIAL_LIMIT:
+        text = text.encode()[:DENIAL_LIMIT - 3].decode(errors="ignore") + "..."
+    return text
+
+
+def collect(payload: dict, agent: str | None = None, *, env_file: bool = True, denied: list | None = None) -> list[str]:
+    """Record one hook event; returns the lines meant for the agent (the SessionStart banner).
+    env_file=False leaves CLAUDE_ENV_FILE to the caller (the hook dispatcher writes it).
+    denied lists the reasons a PreToolUse call was refused: it is recorded as tool_denied,
+    not tool_started, and nothing about the call is kept as pending."""
+    lines: list[str] = []
     sid = session_id(payload.get("session_id"))
     if not sid or not enabled("workflow.session_started"):
-        return 0
+        return lines
     event = payload.get("hook_event_name")
     if event not in ("SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "PreToolUse", "PostToolUse", "PostToolUseFailure"):
-        return 0
+        return lines
     with context_db() as db:
         db.execute("BEGIN IMMEDIATE")
         context = load(db, sid)
@@ -517,11 +543,11 @@ def hook(agent: str | None = None) -> int:
                 source = source if source in ("startup", "resume", "clear", "compact") else "resume"
                 record("session_started", sid, {}, status="running", source=source)
             # The native environment file binds child harness commands to this session.
-            env_file = os.environ.get("CLAUDE_ENV_FILE")
-            if env_file:
-                with open(env_file, "a") as output:
+            path = os.environ.get("CLAUDE_ENV_FILE") if env_file else None
+            if path:
+                with open(path, "a") as output:
                     output.write("\nexport HARNESS_SESSION_ID=" + shlex.quote(sid) + "\n")
-            print(f"Workflow audit on for session {sid} (prompt collection "
+            lines.append(f"Workflow audit on for session {sid} (prompt collection "
                   f"{'on' if enabled('workflow.prompt_recorded') else 'off'}). Before editing: "
                   f"{ROOT}/scripts/harness workflow todo plan --items JSON --reason TEXT, then todo update "
                   "--status in_progress; reads, harness commands, verify and review need no todo. "
@@ -554,7 +580,17 @@ def hook(agent: str | None = None) -> int:
                 label = tool_label(tool, payload.get("tool_input"))
                 command = tool_command(tool, payload.get("tool_input"))
                 pending = context.setdefault("pending_tools", {})
-                if event == "PreToolUse":
+                if event == "PreToolUse" and denied is not None:
+                    # The call never ran: no touched files, nothing pending.
+                    if label:
+                        facts["tool_label"] = label
+                    if command:
+                        facts["tool_command"] = command
+                    reason = denial_reason(denied)
+                    if reason:
+                        facts["reason"] = reason
+                    record("tool_denied", sid, context, **facts, outcome="denied")
+                elif event == "PreToolUse":
                     touched_files(db, sid, tool, payload.get("tool_input"), payload.get("cwd"))
                     if call_id:
                         pending[call_id] = {"started_at": now(), "clock": time.monotonic(), "task_id": context["task_id"], "todo_id": context.get("active_todo_id"), "tool_name": tool, "label": label, "command": command}
@@ -594,8 +630,7 @@ def hook(agent: str | None = None) -> int:
                     record("tool_failed" if failed else "tool_completed", sid, binding,
                            **facts, exit_code=code, outcome=result)
         save(db, sid, context)
-    # The service delivery worker drains the queue; hook latency stays local.
-    return 0
+    return lines
 
 
 def main() -> int:

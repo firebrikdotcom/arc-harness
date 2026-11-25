@@ -23,6 +23,7 @@ const TYPES: &[&str] = &[
     "tool_started",
     "tool_completed",
     "tool_failed",
+    "tool_denied",
     "phase_changed",
     "verification",
     "review",
@@ -693,6 +694,18 @@ pub(crate) fn signal_view(
                 .to_owned();
             (true, format!("{tool} failed{exit}"), detail, "fail")
         }
+        "tool_denied" => {
+            let tool = p["tool_name"].as_str().unwrap_or("Tool");
+            // The reason names the gate; the command says what was refused.
+            let detail = joined(&[
+                text(p, "reason"),
+                [text(p, "tool_command"), text(p, "tool_label")]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(""),
+            ]);
+            (true, format!("{tool} denied"), detail, "fail")
+        }
         "verification" | "review" => {
             let check = if kind == "review" { "review" } else { "verify" };
             let ran = count("ran").map(|n| format!("ran {n}"));
@@ -1141,6 +1154,7 @@ pub(crate) fn annotate_timeline(session: &mut Value) {
                 _ => ("Tool returned", "tool", "returned", "The runtime reported a tool return. No explicit success or exit-code evidence was captured."),
             },
             "tool_failed" => ("Tool failed", "tool", "failed", "The runtime reported an error or a nonzero exit code. Review the task's later checks and outcome for recovery."),
+            "tool_denied" => ("Tool denied", "tool", "denied", "The harness refused this call before it ran; the reason names the gate."),
             "verification" | "review" => if p["exit_code"].as_i64() == Some(0) {
                 (if kind == "review" {"Review passed"} else {"Verification passed"}, "check", "passed", "The recorded check command exited successfully. Run and skipped counts show the coverage reported by the sensor.")
             } else if p["exit_code"].as_i64().is_some() {
@@ -1976,6 +1990,17 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         json!({"event_type": format!("workflow.{kind}"), "payload": payload})
+    }
+
+    #[test]
+    fn tool_denied_is_accepted_and_shows_the_gate_reason() {
+        let p = json!({"schema_version":1,"session_id":"s","task_id":"t","occurred_at":"2026-10-02T00:00:00Z","tool_name":"Edit","source":"PreToolUse","tool_label":"Edit a.py","reason":"HARNESS BLOCK: not in build","outcome":"denied"});
+        assert!(validate("workflow.tool_denied", &p).is_ok());
+        let (kept, head, detail, tone) = signal_view("tool_denied", &p, "denied", "t", false);
+        assert!(kept);
+        assert_eq!(head, "Edit denied");
+        assert_eq!(detail, "HARNESS BLOCK: not in build · Edit a.py");
+        assert_eq!(tone, "fail");
     }
 
     #[test]

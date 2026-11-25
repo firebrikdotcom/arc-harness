@@ -243,8 +243,8 @@ async fn update_hook_settings(
                 .json(json!({"error": "same-origin request required"}));
         }
     }
-    match crate::settings::save_hooks_and_apply(body.into_inner()) {
-        Ok(()) => HttpResponse::Ok().json(json!({"saved": true, "applied": true})),
+    match crate::settings::save_hooks(body.into_inner()) {
+        Ok(()) => HttpResponse::Ok().json(json!({"saved": true})),
         Err(error) => HttpResponse::InternalServerError().json(json!({"error": error.to_string()})),
     }
 }

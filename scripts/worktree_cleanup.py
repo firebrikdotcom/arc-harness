@@ -148,8 +148,31 @@ def clean(project: str, dry_run: bool, min_idle: float) -> list[str]:
 
 
 def spawn(project: str) -> None:
-    subprocess.Popen([sys.executable, __file__, "--project", project], stdin=subprocess.DEVNULL,
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--project", project], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def hook_target(payload: dict) -> str | None:
+    """The directory to clean for a SessionStart payload, or a PostToolUse payload of a
+    merge-like shell command; None when the event needs no cleanup."""
+    if payload.get("hook_event_name") == "SessionStart":
+        cwd = payload.get("cwd") or ""
+        return cwd if isinstance(cwd, str) and os.path.isdir(cwd) else None
+    if payload.get("tool_name") not in SHELL_TOOLS:
+        return None
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    command = tool_input.get("command", tool_input.get("cmd", ""))
+    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+    cwd = tool_input.get("workdir") or payload.get("cwd") or ""
+    return cwd if MERGE_LIKE.search(command) and isinstance(cwd, str) and os.path.isdir(cwd) else None
+
+
+def handle(payload: dict) -> str | None:
+    """Start a detached cleanup when the event calls for one; the directory it cleans, or None."""
+    target = hook_target(payload)
+    if target:
+        spawn(target)
+    return target
 
 
 def hook() -> int:
@@ -159,18 +182,7 @@ def hook() -> int:
         payload = json.loads(sys.stdin.read(1_000_000) or "{}")
     except ValueError:
         return 0
-    if payload.get("hook_event_name") == "SessionStart":
-        if os.path.isdir(payload.get("cwd") or ""):
-            spawn(payload["cwd"])
-        return 0
-    if payload.get("tool_name") not in SHELL_TOOLS:
-        return 0
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    command = tool_input.get("command", tool_input.get("cmd", ""))
-    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    cwd = tool_input.get("workdir") or payload.get("cwd") or ""
-    if MERGE_LIKE.search(command) and os.path.isdir(cwd):
-        spawn(cwd)
+    handle(payload)
     return 0
 
 

@@ -153,27 +153,35 @@ run Grep "$ROOT/docs" s-root
 reminded || fail "harness root should be treated as a target"
 [ -d "$HARNESS_DB_ROOT/retrieval-reminders" ] || fail "harness root marker should live in the shared database"
 
-# 8. The installer registers the reminder for Claude Code only, idempotently, and removes it on uninstall.
+# 8. The installer replaces the old reminder entry with one PreToolUse dispatcher
+# entry (the dispatcher runs the reminder for Claude Code Grep and Glob),
+# idempotently, keeps user hooks, and removes its entry on uninstall. Every
+# machine path points into the temp tree.
 CLAUDE="$TMP_ROOT/claude-settings.json"
 CODEX="$TMP_ROOT/codex-hooks.json"
-printf '{"hooks":{"PreToolUse":[{"matcher":"Grep","hooks":[{"type":"command","command":"user-hook"}]}]}}\n' > "$CLAUDE"
-scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" > /dev/null
-scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" > /dev/null
-python3 - "$CLAUDE" "$CODEX" "$HOOK" <<'PY' || fail "installer entries are wrong"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Grep","hooks":[{"type":"command","command":"user-hook"}]},{"matcher":"Grep|Glob","hooks":[{"type":"command","command":"\\"%s\\""}]}]}}\n' "$HOOK" > "$CLAUDE"
+install() {
+  env -u HARNESS_SESSION_ID -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u HARNESS_ROOT \
+    HARNESS_RUNTIME_ACTIVE=1 HOME="$TMP_ROOT/home" XDG_CONFIG_HOME="$TMP_ROOT/xdg" HARNESS_HOME="$TMP_ROOT/harness-home" \
+    HARNESS_CONFIG_HOME="$TMP_ROOT/xdg/harness" \
+    scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" --root-file "$TMP_ROOT/installed-root" "$@" > /dev/null
+}
+install
+install
+python3 - "$CLAUDE" "$CODEX" <<'PY' || fail "installer entries are wrong"
 import json, sys
-claude, codex, hook = sys.argv[1:]
+claude, codex = sys.argv[1:]
 groups = json.load(open(claude))["hooks"]["PreToolUse"]
-ours = [g for g in groups if any("retrieval-reminder.sh" in h["command"] for h in g["hooks"])]
-assert len(ours) == 1, groups
-assert ours[0]["matcher"] == "Grep|Glob", ours
-assert ours[0]["hooks"][0]["command"] == f'"{hook}"', ours
+assert not any("retrieval-reminder.sh" in h["command"] for g in groups for h in g["hooks"]), groups
+ours = [g for g in groups if any("hook_dispatch.py" in h["command"] for h in g["hooks"])]
+assert len(ours) == 1 and ours[0]["matcher"] == ".*", groups
+assert ours[0]["hooks"][0]["command"].endswith("--agent claude-code"), ours
 assert any(h["command"] == "user-hook" for g in groups for h in g["hooks"]), groups
-assert any(g["matcher"] == "Bash" for g in groups), groups
 codex_groups = json.load(open(codex))["hooks"]["PreToolUse"]
-assert not any("retrieval-reminder.sh" in h["command"] for g in codex_groups for h in g["hooks"]), codex_groups
+assert [h["command"].split()[-1] for g in codex_groups for h in g["hooks"]] == ["codex"], codex_groups
 PY
-scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" --uninstall > /dev/null
-if grep -q 'retrieval-reminder.sh' "$CLAUDE"; then fail "uninstall left the reminder"; fi
+install --uninstall
+if grep -q 'hook_dispatch.py' "$CLAUDE"; then fail "uninstall left the dispatcher"; fi
 grep -q 'user-hook' "$CLAUDE" || fail "uninstall removed a user hook"
 
 printf '%s\n' 'PASS: retrieval reminder nudges once per session, stays silent where it must, and installs for Claude Code only'

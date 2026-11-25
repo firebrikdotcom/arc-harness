@@ -113,21 +113,21 @@ HARNESS_DB_ROOT="$TMP_ROOT/nested" scripts/verify.sh --project "$TARGET" >/dev/n
 CLAUDE="$TMP_ROOT/claude-settings.json"
 CODEX="$TMP_ROOT/codex-hooks.json"
 printf '{"model":"x","hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"other-tool"}]}]}}\n' > "$CLAUDE"
-scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" >/dev/null
-scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" >/dev/null
+scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" --root-file "$TMP_ROOT/root" >/dev/null
+scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" --root-file "$TMP_ROOT/root" >/dev/null
 python3 - "$CLAUDE" "$CODEX" <<'PY'
 import json, sys
 claude = json.load(open(sys.argv[1])); codex = json.load(open(sys.argv[2]))
 assert claude["model"] == "x"
 commands = [h["command"] for g in claude["hooks"]["SessionStart"] for h in g["hooks"]]
 assert commands.count("other-tool") == 1, commands
-assert sum("auto-init.sh" in c for c in commands) == 1, commands
-assert not any("session-route.sh" in c for c in commands), commands
-assert sum("observe_commands.py" in h["command"] for g in claude["hooks"]["PreToolUse"] for h in g["hooks"]) == 1
-assert claude["hooks"]["PreToolUse"][0]["matcher"] == "Bash"
-assert sum("auto-init.sh" in h["command"] for g in codex["hooks"]["SessionStart"] for h in g["hooks"]) == 1
+assert sum("hook_dispatch.py" in c for c in commands) == 1, commands
+assert not any("session-route.sh" in c or "auto-init.sh" in c for c in commands), commands
+assert sum("hook_dispatch.py" in h["command"] for g in claude["hooks"]["PreToolUse"] for h in g["hooks"]) == 1
+assert claude["hooks"]["PreToolUse"][0]["matcher"] == ".*"
+assert sum("hook_dispatch.py" in h["command"] for g in codex["hooks"]["SessionStart"] for h in g["hooks"]) == 1
 PY
-scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" --uninstall >/dev/null
+scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" --root-file "$TMP_ROOT/root" --uninstall >/dev/null
 python3 - "$CLAUDE" "$CODEX" <<'PY'
 import json, sys
 claude = json.load(open(sys.argv[1])); codex = json.load(open(sys.argv[2]))

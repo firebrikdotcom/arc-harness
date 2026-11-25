@@ -1,54 +1,52 @@
 {
-  "goal": "Ship claude-nohooks and codex-nohooks launchers in the harness and tell installs and updates to symlink them into ~/.local/bin.",
+  "goal": "Replace the per-feature hook entries in Claude Code and Codex settings with one dispatcher per event that runs config-selected plugins, so switches apply on the next event without rewriting agent settings and the Jev checks no longer depend on unrelated switches.",
   "deliverables": [
-    "bin/claude-nohooks",
-    "bin/codex-nohooks",
-    "AGENTS.md"
+    "scripts/hook_dispatch.py",
+    "scripts/hook_plugins/",
+    "scripts/workflow_gate.py",
+    "scripts/workflow_audit.py",
+    "scripts/failure_budget.py",
+    "scripts/observe_commands.py",
+    "scripts/session_hook.py",
+    "scripts/slim_session_logs.py",
+    "scripts/worktree_cleanup.py",
+    "scripts/install-hooks.sh",
+    "scripts/install-updater.py",
+    "scripts/harness_config.py",
+    "config.example.json",
+    "services/harness-audit/src/settings.rs",
+    "services/harness-audit/src/routes.rs",
+    "services/harness-audit/resources/views/audit/workbench.html",
+    "services/harness-updater/tests/test_hooks.py",
+    "tests/",
+    "docs/setup.md",
+    "docs/architecture.md",
+    "docs/jev-checkpoints.md",
+    "AGENTS.md",
+    "progress.md",
+    "patches/hook-dispatch-protection.patch"
   ],
   "constraints": [
-    "No new dependencies."
+    "Settings files hold one dispatcher entry per event and are not rewritten when a switch changes.",
+    "Each plugin is isolated with a time budget; guards (phase guard, todo gate in enforce mode) fail closed, Jev and audit plugins fail open.",
+    "PreToolUse: any deny wins. UserPromptSubmit/SessionStart: context lines joined. Stop and SessionEnd always exit 0 and never block.",
+    "Reproduce today's hook output shapes exactly for Claude Code and Codex.",
+    "Jev effort, Jev failure and Jev handoff have their own switches (jev_effort, jev_failure, jev_handoff), independent of workflow_gate and failure_tracking.",
+    "Denied tool calls are recorded by the audit plugin as tool_denied.",
+    "The phase guard covers Codex tool calls (shell, apply_patch) as well as Claude Code.",
+    "Unrelated hooks (e.g. herdr-agent-state.sh) are preserved on install; old script entry points keep working for one release.",
+    "Changes to protected files (schemas/denylist.default, scripts/permit.py, .claude/settings.json, scripts/hooks/) are delivered as a patch the user applies, not written by agents."
   ],
   "non_goals": [
-    {
-      "description": "No installer or updater code changes.",
-      "paths": [
-        "scripts/"
-      ]
-    },
-    {
-      "description": "Leave the pre-existing arc upgrade edits in services/ untouched."
-    }
+    {"description": "Do not touch the architecture board work already staged in the tree.", "paths": ["scripts/board.py", "tests/test_board.py", "tools/architecture-board/", "docs/architecture-board.md"]},
+    {"description": "Cursor stays on its existing entry point."},
+    {"description": "No Rust rewrite of the dispatcher."}
   ],
   "acceptance": [
-    {
-      "id": "claude-launcher",
-      "criterion": "claude-nohooks passes disableAllHooks",
-      "command": [
-        "grep",
-        "-q",
-        "disableAllHooks",
-        "bin/claude-nohooks"
-      ]
-    },
-    {
-      "id": "codex-launcher",
-      "criterion": "codex-nohooks disables the hooks feature",
-      "command": [
-        "grep",
-        "-q",
-        "disable hooks",
-        "bin/codex-nohooks"
-      ]
-    },
-    {
-      "id": "agents-direction",
-      "criterion": "AGENTS.md tells installs to symlink the launchers",
-      "command": [
-        "grep",
-        "-q",
-        "claude-nohooks",
-        "AGENTS.md"
-      ]
-    }
+    {"id": "dispatch", "criterion": "Dispatcher merge rules, isolation, fail-open/closed and per-event output shapes are tested", "command": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_hook_dispatch.py"]},
+    {"id": "jev-independent", "criterion": "Jev effort runs with workflow_gate off; switches apply on the next event without reinstall", "command": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_hook_plugins.py"]},
+    {"id": "install", "criterion": "Installer writes the same single-dispatcher settings regardless of switches, is idempotent and preserves unrelated hooks", "command": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_hook_preferences.py"]},
+    {"id": "suite", "criterion": "Full harness verification passes", "command": ["./scripts/verify.sh", "--project", "."]},
+    {"id": "protection-patch", "criterion": "Protection patch applies cleanly and its denylist tests pass after the user applies it"}
   ]
 }

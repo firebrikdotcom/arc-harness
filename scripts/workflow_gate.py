@@ -2,7 +2,7 @@
 """Fail-closed todo guard for native local tool hooks."""
 import io
 import os
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import json
 from pathlib import Path
 import re
@@ -250,7 +250,8 @@ def runtime_notice(payload):
         return False
     return not NOTICE_BLOCK.sub("", prompt).strip()
 
-def authorize(payload):
+def authorize(payload, say=print):
+    """Apply the todo policy to one hook event; context lines go to say(). A ValueError denies."""
     event = payload.get("hook_event_name")
     # Ending a conversational turn is not task completion. Do not access policy
     # state here: even a storage outage must not trap the user in a Stop loop.
@@ -290,7 +291,7 @@ def authorize(payload):
         if event == "UserPromptSubmit" and context.get("request_id") and runtime_notice(payload):
             # A background task finishing is not a new request from the person:
             # the current prompt, its confirmed plan, and its role plan carry on.
-            print("Todo gate: background notice; the current prompt's todo and dispatch plans still apply.")
+            say("Todo gate: background notice; the current prompt's todo and dispatch plans still apply.")
         elif event == "UserPromptSubmit":
             context["request_seq"] = context.get("request_seq", 0) + 1
             context["request_id"] = str(uuid.uuid4())
@@ -300,17 +301,17 @@ def authorize(payload):
                 context["confirmed_request"] = context["request_seq"]
                 context.pop("waiver_request", None)
                 audit.record("plan_optional", sid, context, description="Audit mode: plans optional, every call recorded", status="audit")
-                print("Todo gate: audit mode; plans are optional and every call is recorded. A .harness-enforce file at the project root enforces planning.")
+                say("Todo gate: audit mode; plans are optional and every call is recorded. A .harness-enforce file at the project root enforces planning.")
                 audit.save(db, sid, context)
                 return 0
             if waiver_prompt(payload.get("prompt"), context, sid):
                 context["confirmed_request"] = context["request_seq"]
                 audit.record("plan_waived", sid, context, description="Planning waived by the person for today", status="waived")
-                print("Todo gate: planning waived by the person for today; tool calls are audited, not gated. Say 'plan on' to end it.")
+                say("Todo gate: planning waived by the person for today; tool calls are audited, not gated. Say 'plan on' to end it.")
                 audit.save(db, sid, context)
                 return 0
             audit.record("plan_required", sid, context, description="Confirm or revise the complete todo plan for this prompt", status="required")
-            print(f"Todo gate: confirm (todo confirm), revise (todo plan), or exempt (todo exempt, for a question) the plan for this prompt "
+            say(f"Todo gate: confirm (todo confirm), revise (todo plan), or exempt (todo exempt, for a question) the plan for this prompt "
                   f"via {audit.ROOT}/scripts/harness workflow todo ... --session-id {sid} --reason TEXT; reads need no todo.")
         elif event == "PreToolUse":
             if mode == "enforce" and native_prompt is not None:
@@ -325,8 +326,30 @@ def authorize(payload):
         else:
             raise ValueError("Unsupported policy event")
         audit.save(db, sid, context)
-    decision_seam(payload, context)
+    decision_seam(payload, context, say)
     return 0
+
+def policy_lines(payload):
+    """authorize() for a caller that reports itself (the hook dispatcher): the context
+    lines it would print, in order. A ValueError still means deny; nothing is collected."""
+    lines = []
+    authorize(payload, lines.append)
+    return lines
+
+@contextmanager
+def audit_switch(on):
+    """The gate's own workflow records follow the audit switch, as the installed
+    HARNESS_AUDIT_ENABLED=0 prefix did; an explicit process-level opt-out stays."""
+    prior = os.environ.get("HARNESS_AUDIT_ENABLED")
+    if not on:
+        os.environ["HARNESS_AUDIT_ENABLED"] = "0"
+    try:
+        yield
+    finally:
+        if prior is None:
+            os.environ.pop("HARNESS_AUDIT_ENABLED", None)
+        else:
+            os.environ["HARNESS_AUDIT_ENABLED"] = prior
 
 def plan_bootstrap(payload, config):
     """Validate bounded JSON plan writes; todo and permission gates still apply."""
@@ -363,7 +386,7 @@ def plan_bootstrap(payload, config):
     return True
 
 
-def decision_seam(payload, context):
+def decision_seam(payload, context, say=print):
     """Bounded execution policy outside the workflow database transaction.
 
     Native hooks cannot observe internal thoughts; explicit checkpoints cover
@@ -382,9 +405,9 @@ def decision_seam(payload, context):
         if runtime_notice(payload):
             return
         if enforcement:
-            print('Decision policy: use harness decision evaluate for bounded reasoning, context, evidence and handoff judgments; deterministic rules bypass advice.')
+            say('Decision policy: use harness decision evaluate for bounded reasoning, context, evidence and handoff judgments; deterministic rules bypass advice.')
         if dispatch:
-            print('Dispatch policy: record a role plan for this prompt with harness dispatch create --plan PATH before execution, including main-only for trivial work.')
+            say('Dispatch policy: record a role plan for this prompt with harness dispatch create --plan PATH before execution, including main-only for trivial work.')
         return
     tool = payload.get('tool_name', '')
     if tool in READ_TOOLS or any(tool.endswith('__' + name) for name in GRAPH_READS) or configured_read_tool(tool) or management_command(payload, decision_bookkeeping=True) or plan_bootstrap(payload, config):
@@ -500,14 +523,18 @@ def collect():
         print("WORKFLOW COLLECTION UNAVAILABLE: " + type(error).__name__, file=sys.stderr)
         return 0
 
-def advise_prompt(payload):
-    """Jev's effort choice for a new prompt, as one line of context; silent otherwise."""
+def prompt_effort_line(payload):
+    """Jev's effort choice for a new prompt as one line of context, or None; never raises."""
     try:
         import jev_moments
         sid = audit.session_id(payload.get("session_id"))
-        line = jev_moments.prompt_effort(Path(payload.get("cwd") or ".").resolve(), sid, payload.get("prompt")) if sid else None
+        return jev_moments.prompt_effort(Path(payload.get("cwd") or ".").resolve(), sid, payload.get("prompt")) if sid else None
     except Exception:
-        return
+        return None
+
+def advise_prompt(payload):
+    """Jev's effort choice for a new prompt, as one line of context; silent otherwise."""
+    line = prompt_effort_line(payload)
     if line:
         print(line)
 
@@ -551,15 +578,16 @@ def cursor_main(payload):
     print(json.dumps(response))
     return 0
 
+def deny_reason(error):
+    """Denials disclose policy guidance, never raw hook payloads or tool content.
+    A crash names its type and the harness frame that raised it, enough to find the fault."""
+    if isinstance(error, ValueError):
+        return str(error)
+    frames = [f for f in traceback.extract_tb(error.__traceback__) if f.filename.startswith(str(audit.ROOT))]
+    return type(error).__name__ + (f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "")
+
 if __name__ == "__main__":
     try: sys.exit(main())
     except Exception as error:
-        # Denials disclose policy guidance, never raw hook payloads or tool content.
-        # A crash names its type and the harness frame that raised it, enough to find the fault.
-        if isinstance(error, ValueError):
-            reason = str(error)
-        else:
-            frames = [f for f in traceback.extract_tb(error.__traceback__) if f.filename.startswith(str(audit.ROOT))]
-            reason = type(error).__name__ + (f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "")
-        print("TODO GATE: " + reason, file=sys.stderr)
+        print("TODO GATE: " + deny_reason(error), file=sys.stderr)
         sys.exit(2)

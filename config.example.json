@@ -71,7 +71,7 @@
     "_doc_workflow_prompts": "Store full future user prompts; requires workflow collection. Saved history is retained."
   },
   "hooks": {
-    "_doc": "Install these harness hook groups in Claude Code and Codex settings. Unrelated hooks are preserved.",
+    "_doc": "Harness hook plugins the dispatcher runs; each switch applies on the next event. Installing hooks no longer depends on these: the installer always writes one dispatcher entry per event and preserves unrelated hooks.",
     "session_startup": true,
     "workflow_audit": true,
     "workflow_gate": true,
@@ -79,7 +79,14 @@
     "failure_tracking": true,
     "worktree_cleanup": true,
     "session_log_cleanup": true,
-    "retrieval_reminder": true
+    "retrieval_reminder": true,
+    "phase_guard": true,
+    "jev_effort": true,
+    "jev_failure": true,
+    "jev_handoff": true,
+    "_doc_jev_effort": "Jev effort check: advice on reasoning effort for each new prompt.",
+    "_doc_jev_failure": "Jev failure check: next-step advice after a failed command.",
+    "_doc_jev_handoff": "Jev handoff check at the end of each turn; recorded only."
   },
   "amp": {
     "_doc": "Run dispatch workers in Amp orb threads (amp -ox). On: every worker is offered an orb first and falls back to its listed profiles when an orb cannot take it. Off: no orb is started.",

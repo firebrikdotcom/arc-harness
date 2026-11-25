@@ -17,6 +17,7 @@ exit 2; otherwise the agent decides and the hook stays silent.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -38,8 +39,12 @@ VOLATILE = (
 from jev_moments import NEXT_STEPS
 
 
-def advise_next_step(payload: dict, project: Path, signature: str) -> str | None:
-    """Jev's confident next step after a failed action, or None when the agent decides."""
+def advise_next_step(payload: dict, project: Path, signature: str, tracked: bool = True) -> str | None:
+    """Jev's confident next step after a failed action, or None when the agent decides.
+
+    tracked says whether the repeated-failure stop counts this command (it does not
+    when the failure_tracking hook is switched off), so Jev is not told a repeat pauses.
+    """
     import jev_context
     import jev_moments
     sid = payload.get("session_id")
@@ -49,8 +54,9 @@ def advise_next_step(payload: dict, project: Path, signature: str) -> str | None
         return None
     context = jev_moments.load_context(sid)
     facts = [*jev_moments.session_facts(context)[:2], "Failed action type: " + kind,
-             *jev_context.action_facts(payload),
-             "The same command has not failed this way twice in a row; a repeat would pause the run"]
+             *jev_context.action_facts(payload)]
+    if tracked:
+        facts.append("The same command has not failed this way twice in a row; a repeat would pause the run")
     return jev_moments.ask(project=project, session_id=sid, family="progress_assessment",
                            goal="Choose the next step after a failed command", facts=facts, choices=NEXT_STEPS,
                            scope=jev_moments.scope_of(context, failure=signature), origin="failure_followup")
@@ -78,47 +84,92 @@ def outcome(payload: dict) -> tuple[bool, str]:
     return failed, "\n".join(part for part in parts if isinstance(part, str) and part)
 
 
+@dataclass
+class Failure:
+    """One shell call's outcome as the repeated-failure stop sees it."""
+    failed: bool
+    command_key: str
+    signature: str | None  # digest of the normalized error, for failures only
+    detail: str            # first error line, for failures only
+    cwd: str
+
+
+def inspect(payload: dict) -> Failure | None:
+    """The tracked outcome of a post-tool payload, or None for a call the stop ignores
+    (not a shell tool, empty or harness bookkeeping command, missing directory)."""
+    if payload.get("tool_name") not in SHELL_TOOLS:
+        return None
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    command = tool_input.get("command", tool_input.get("cmd", ""))
+    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+    if not command.strip() or re.search(r"(^|[\s/])harness\s+(continue|status|step|workflow|failure|brief)\b", command):
+        return None
+    cwd = payload.get("cwd") or os.getcwd()
+    if not os.path.isdir(cwd):
+        return None
+    failed, error = outcome(payload)
+    key = digest(" ".join(command.split()))
+    if not failed:
+        return Failure(False, key, None, "", cwd)
+    first = next((line.strip() for line in error.splitlines() if line.strip()), "no error text")
+    return Failure(True, key, digest(normalize(error)), first[:200], cwd)
+
+
+def record(payload: dict, failure: Failure, timeout: float = 30) -> subprocess.CompletedProcess:
+    """Report the outcome to `harness failure` in the payload's session; exit 3 means the run paused."""
+    args = ["failure", "clear", "--command-key", failure.command_key]
+    if failure.failed:
+        args = ["failure", "record", "--command-key", failure.command_key, "--signature", failure.signature,
+                "--detail", failure.detail]
+    environment = dict(os.environ)
+    sid = session_id(payload.get("session_id"))
+    if sid:
+        environment["HARNESS_SESSION_ID"] = sid
+    harness = Path(__file__).resolve().parent / "harness"
+    return subprocess.run([str(harness), *args], cwd=failure.cwd, env=environment, capture_output=True, text=True,
+                          timeout=timeout)
+
+
+def evaluate(payload: dict, timeout: float = 30) -> tuple[Failure | None, int | None, str | None]:
+    """(outcome, `harness failure` exit code, pause notice) for one post-tool payload.
+    The notice is set only when this call paused the run."""
+    failure = inspect(payload)
+    if failure is None:
+        return None, None, None
+    result = record(payload, failure, timeout)
+    notice = result.stdout.strip() if result.returncode == 3 else None
+    return failure, result.returncode, notice
+
+
+def next_step_line(payload: dict, failure: Failure, tracked: bool = True) -> str | None:
+    """`Jev next step: …` for a failed call when Jev is confident, else None; advice errors are swallowed."""
+    if not failure.failed:
+        return None
+    try:
+        action = advise_next_step(payload, Path(failure.cwd).resolve(), failure.signature, tracked)
+    except Exception:
+        # Advice is optional: an unavailable store or provider must not affect the failed call.
+        return None
+    return f"Jev next step: {action}. {NEXT_STEPS[action]}" if action in NEXT_STEPS else None
+
+
 def main() -> int:
     try:
         raw = hook_input.read()
     except ValueError:
         return 0
     payload = json.loads(raw or "{}")
-    if payload.get("tool_name") not in SHELL_TOOLS:
+    failure, code, notice = evaluate(payload)
+    if failure is None:
         return 0
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    command = tool_input.get("command", tool_input.get("cmd", ""))
-    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    if not command.strip() or re.search(r"(^|[\s/])harness\s+(continue|status|step|workflow|failure|brief)\b", command):
-        return 0
-    cwd = payload.get("cwd") or os.getcwd()
-    if not os.path.isdir(cwd):
-        return 0
-    failed, error = outcome(payload)
-    key = digest(" ".join(command.split()))
-    args = ["failure", "clear", "--command-key", key]
-    if failed:
-        first = next((line.strip() for line in error.splitlines() if line.strip()), "no error text")
-        args = ["failure", "record", "--command-key", key, "--signature", digest(normalize(error)),
-                "--detail", first[:200]]
-    environment = dict(os.environ)
-    sid = session_id(payload.get("session_id"))
-    if sid:
-        environment["HARNESS_SESSION_ID"] = sid
-    harness = Path(__file__).resolve().parent / "harness"
-    result = subprocess.run([str(harness), *args], cwd=cwd, env=environment, capture_output=True, text=True, timeout=30)
-    if result.returncode == 3:
+    if code == 3:
         # Exit 2 hands the pause notice to the agent with the failed call's result.
-        print(result.stdout.strip(), file=sys.stderr)
+        print(notice, file=sys.stderr)
         return 2
-    if failed and result.returncode == 0:
-        try:
-            action = advise_next_step(payload, Path(cwd).resolve(), args[args.index("--signature") + 1])
-        except Exception:
-            # Advice is optional: an unavailable store or provider must not affect the failed call.
-            action = None
-        if action in NEXT_STEPS:
-            print(f"Jev next step: {action}. {NEXT_STEPS[action]}", file=sys.stderr)
+    if failure.failed and code == 0:
+        line = next_step_line(payload, failure)
+        if line:
+            print(line, file=sys.stderr)
             return 2
     return 0
 

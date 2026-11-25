@@ -11,6 +11,16 @@ TMP_ROOT=$(CDPATH='' cd "$TMP_ROOT" && pwd -P)
 HARNESS_DB_ROOT="$TMP_ROOT/db"
 export HARNESS_DB_ROOT
 unset HARNESS_ROOT HARNESS_BUDGET_REPEAT_FAILURES || true
+# Run as a plain shell with every machine path in the temp tree: never the
+# agent session that started the suite, its run, or the real config.
+unset HARNESS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID || true
+HARNESS_RUNTIME_ACTIVE=1
+HOME="$TMP_ROOT/home"
+XDG_CONFIG_HOME="$TMP_ROOT/xdg"
+HARNESS_HOME="$TMP_ROOT/harness-home"
+HARNESS_CONFIG_HOME="$XDG_CONFIG_HOME/harness"
+export HARNESS_RUNTIME_ACTIVE HOME XDG_CONFIG_HOME HARNESS_HOME HARNESS_CONFIG_HOME
+mkdir -p "$HOME" "$XDG_CONFIG_HOME"
 PROJECT="$TMP_ROOT/project"
 mkdir -p "$PROJECT"
 OUT="$TMP_ROOT/out.txt"
@@ -94,16 +104,17 @@ post 0 PostToolUseFailure "scripts/harness status" "boom"
 [ "$(run_status)" = "active" ] || fail "a zero cap should disable the stop"
 unset HARNESS_BUDGET_REPEAT_FAILURES
 
-# The installer registers the hook for both result events.
+# The installer registers the dispatcher, which runs failure tracking, for both result events.
 "$ROOT/scripts/install-hooks.sh" --dry-run --claude "$TMP_ROOT/claude.json" --codex "$TMP_ROOT/codex.json" --root-file "$TMP_ROOT/root" > "$OUT" 2>&1 \
   || fail "install-hooks dry run failed"
-python3 - "$OUT" <<'PY' || fail "install-hooks should register failure_budget.py for PostToolUse and PostToolUseFailure"
+python3 - "$OUT" <<'PY' || fail "install-hooks should register hook_dispatch.py for PostToolUse and PostToolUseFailure"
 import json, sys
 text = open(sys.argv[1]).read()
 claude = json.loads(text.split("(install, dry run)\n", 2)[1].split("\n---", 1)[0])
 events = {event for event, groups in claude["hooks"].items()
-          for group in groups for hook in group["hooks"] if "failure_budget.py" in hook["command"]}
-assert events == {"PostToolUse", "PostToolUseFailure"}, events
+          for group in groups for hook in group["hooks"] if "hook_dispatch.py" in hook["command"]}
+assert {"PostToolUse", "PostToolUseFailure"} <= events, events
+assert not any("failure_budget.py" in json.dumps(groups) for groups in claude["hooks"].values())
 PY
 
 printf '%s\n' 'PASS: two identical failures pause the run; new approaches, new errors, and successes reset it'

@@ -71,3 +71,7 @@ Contract `tasks/turn-context-json.json`. On the workflow page, JSON in a turn co
 
 - `scripts/task_managers_runs.py` (the gated run pipeline; a contract non-goal).
 - `~/.config/harness/config.json` dispatch changes (`timeout_seconds` 7200, `native_claude_*` profiles) were kept on purpose.
+
+## Hook dispatcher docs (in progress)
+
+docs/setup.md ("Hook dispatcher", "Hook protection patch", "Phase Guard Hook"), docs/architecture.md, docs/jev-checkpoints.md and the AGENTS.md map now describe one `scripts/hook_dispatch.py` entry per event, the plugin table, merge and failure rules, the three Jev switches, `tool_denied`, Codex phase-guard coverage, and applying `patches/hook-dispatch-protection.patch` after `scripts/install-hooks.sh`. CLAUDE.md still says the phase guard runs from `.claude/settings.json`; it is project-owned and was left for the owner.

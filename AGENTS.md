@@ -9,8 +9,10 @@ This repository is a harness: the environment that makes an AI agent's work boun
 | `scripts/harness` | The CLI: phases, contract, budgets, pauses, brief, retention. `scripts/harness --help` lists every command. |
 | `scripts/verify.sh`, `scripts/review.sh` | The sensors: checks with evidence, and the independent review packet. |
 | `.githooks/pre-commit`, `scripts/install-commit-hook.sh` | Optional local commit gate: installs a pre-commit hook that runs the deterministic verification suite; no CI configuration. |
-| `scripts/hooks/require-phase.sh`, `scripts/permit.py` | The guard: phase rules and the denylist, judged on the files a command would write. |
-| `scripts/failure_budget.py`, `scripts/workflow_gate.py` | The repeated-failure stop and the todo gate. |
+| `scripts/hook_dispatch.py`, `scripts/hook_plugins/` | The one hook entry per agent event (`scripts/install-hooks.sh` installs it): runs the plugins whose `hooks.*` switch is on, read on every event; plugin table in docs/setup.md, "Hook dispatcher". |
+| `scripts/hooks/require-phase.sh`, `scripts/permit.py` | The guard: phase rules and the denylist, judged on the files a command would write; run by the `phase_guard` plugin for Claude Code and Codex. |
+| `patches/hook-dispatch-protection.patch` | Guard-file changes for the dispatcher, applied by a person after installing it. |
+| `scripts/failure_budget.py`, `scripts/workflow_gate.py` | The repeated-failure stop and the todo gate (the `failure_tracking` and `todo_gate` plugins). |
 | `scripts/hook_input.py`, `scripts/slim_session_logs.py` | Bounded hook payloads; images removed from idle session logs. |
 | `schemas/` | Task contract, review findings, action proposals, the default denylist. |
 | `tasks/task.example.json` | A filled-in task contract to copy. |

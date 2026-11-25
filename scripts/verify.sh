@@ -453,10 +453,12 @@ run_harness_tests() {
   # Each fixture declares its own required checks: the outer override applies
   # to this target (already read into REQUIRED_CHECKS), not to the fixtures.
   # Each file has its own time limit, so a hung test is named and the rest still run.
+  # HARNESS_RUNTIME_ACTIVE=1 keeps a fixture's harness calls in its own database: with a
+  # runtime override on this checkout, the CLI would otherwise re-enter the machine runtime.
   # shellcheck disable=SC2016
   printf '%s\n' tests/*.sh | (unset HARNESS_REQUIRED_CHECKS
     xargs -P "$jobs" -I{} sh -c 'log="$1/$(basename "$2").log"
-      "$3/with-timeout.sh" "$4" "$2" HARNESS_VERIFY_TIMEOUT env HARNESS_CONFIG_HOME="$5" HARNESS_JEV_CHECKPOINTS=0 HARNESS_JEV_DELEGATION=off HARNESS_BOARD=0 \
+      "$3/with-timeout.sh" "$4" "$2" HARNESS_VERIFY_TIMEOUT env HARNESS_CONFIG_HOME="$5" HARNESS_JEV_CHECKPOINTS=0 HARNESS_JEV_DELEGATION=off HARNESS_BOARD=0 HARNESS_RUNTIME_ACTIVE=1 \
         HARNESS_SESSION_ID="" CODEX_THREAD_ID="" CLAUDE_SESSION_ID="" CLAUDE_CODE_SESSION_ID="" CLAUDECODE="" CODEX_SANDBOX="" sh "$2" >"$log" 2>&1 </dev/null
       printf "%s\n" "$?" >"$log.status"' _ "$test_logs" {} "$SCRIPT_DIR" "$VERIFY_TIMEOUT" "$test_config")
   for test_file in tests/*.sh; do

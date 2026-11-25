@@ -1,0 +1,264 @@
+diff --git a/.claude/settings.json b/.claude/settings.json
+index 1dd6916..deffac9 100644
+--- a/.claude/settings.json
++++ b/.claude/settings.json
+@@ -1,15 +1,3 @@
+ {
+-  "hooks": {
+-    "PreToolUse": [
+-      {
+-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+-        "hooks": [
+-          {
+-            "type": "command",
+-            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hooks/require-phase.sh"
+-          }
+-        ]
+-      }
+-    ]
+-  }
++  "hooks": {}
+ }
+diff --git a/schemas/denylist.default b/schemas/denylist.default
+index cbc06b0..f108bbf 100644
+--- a/schemas/denylist.default
++++ b/schemas/denylist.default
+@@ -42,10 +42,12 @@ command (^|[\s;&|(])(export\s+|env\s+)?HARNESS_(HOOK_DISABLE|BUDGET_[A-Z_]+|RUN_
+ command (^|[\s;&|(])(export\s+|env\s+)?(HARNESS_SESSION_ID|CLAUDE_SESSION_ID|CODEX_THREAD_ID)=[^\s;&|]
+ command knowledge-trust\.sh\s+approve\b
+ command (^|[\s;&|(/])harness\s+(abort|failure|review\s+submit)\b
++# The hook switches, the todo gate mode and Jev settings are the user's (dashboard or terminal)
++command (^|[\s;&|(/])(harness\s+config|harness_config\.py)\s+(update|set)\b.*--section[=\s]+["']?(hooks|workflow|typesafe)\b
+ 
+ # Inline interpreter code that writes to the guard, its rules, or its state
+-inline (scripts/hooks/|scripts/permit\.(sh|py)|scripts/guard-version|schemas/denylist\.default|\.harness-denylist|\.harness-db|\.claude/(settings(\.local)?\.json|CLAUDE\.md))[\s\S]*(['"][wax]\+?['"]|write_text|write_bytes|\.write\(|writeFile|appendFile|unlink|os\.remove|rename|chmod|shutil\.|rmtree|truncate|subprocess|system\()
+-inline (open\([^)]*['"][wax]|write_text|write_bytes|\.write\(|writeFile|appendFile|unlink|os\.remove|rename|chmod|shutil\.|rmtree|truncate|subprocess|system\()[\s\S]*(scripts/hooks/|scripts/permit\.(sh|py)|scripts/guard-version|schemas/denylist\.default|\.harness-denylist|\.harness-db|\.claude/(settings(\.local)?\.json|CLAUDE\.md))
++inline (scripts/hooks/|scripts/permit\.(sh|py)|scripts/guard-version|schemas/denylist\.default|\.harness-denylist|\.harness-db|\.claude/(settings(\.local)?\.json|CLAUDE\.md)|\.config/harness/|\.codex/hooks\.json)[\s\S]*(['"][wax]\+?['"]|write_text|write_bytes|\.write\(|writeFile|appendFile|unlink|os\.remove|rename|chmod|shutil\.|rmtree|truncate|subprocess|system\()
++inline (open\([^)]*['"][wax]|write_text|write_bytes|\.write\(|writeFile|appendFile|unlink|os\.remove|rename|chmod|shutil\.|rmtree|truncate|subprocess|system\()[\s\S]*(scripts/hooks/|scripts/permit\.(sh|py)|scripts/guard-version|schemas/denylist\.default|\.harness-denylist|\.harness-db|\.claude/(settings(\.local)?\.json|CLAUDE\.md)|\.config/harness/|\.codex/hooks\.json)
+ 
+ # Write targets: git internals, secrets, the guard itself
+ path (^|/)\.git(/|$)
+@@ -62,6 +64,10 @@ path ^scripts/guard-version$
+ path ^scripts/knowledge-trust\.sh$
+ path ^schemas/denylist\.default$
+ path ^\.harness-denylist$
++# The machine's harness config (hook switches, todo gate, Jev), its root pointer and updater
++# settings, and Codex's hook and config files: the guard and its switches live there.
++path (^|/)\.config/harness/(config\.json|root|updater\.json)$
++path (^|/)\.codex/(hooks\.json|config\.toml)$
+ # The harness database (runs, contracts, failure counts, gate records) is written
+ # only by the harness scripts, never by a tool call.
+ path (^|/)\.harness-db(/|$)
+diff --git a/scripts/hooks/require-phase.sh b/scripts/hooks/require-phase.sh
+index d58310d..c28161d 100755
+--- a/scripts/hooks/require-phase.sh
++++ b/scripts/hooks/require-phase.sh
+@@ -1,7 +1,10 @@
+ #!/usr/bin/env sh
+ set -eu
+ 
+-# Claude Code PreToolUse hook for Write, Edit, MultiEdit, NotebookEdit, and Bash.
++# PreToolUse hook for Write, Edit, MultiEdit, NotebookEdit, and Bash, and Codex's
++# apply_patch (every file the patch adds, updates, deletes, or moves to is judged
++# like a Write). scripts/hook_dispatch.py runs it with Codex shell calls already
++# put in the Bash shape.
+ # In order, it:
+ #   1. binds to the session in the hook payload, so each session uses its own
+ #      run and a new session cannot inherit another session's phase;
+@@ -80,6 +83,20 @@ except Exception:
+     sys.exit(0)
+ tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+ sys.stdout.write(str(tool_input.get("command", "")))
++')
++  # apply_patch: one file per line (Add, Update, Delete, and Move to headers).
++  patch_files=$(printf '%s' "$payload" | python3 -c '
++import json, re, sys
++try:
++    data = json.load(sys.stdin)
++except Exception:
++    sys.exit(0)
++if data.get("tool_name") != "apply_patch":
++    sys.exit(0)
++tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
++text = next((v for v in (tool_input.get(k) for k in ("input", "patch", "command")) if isinstance(v, str) and v), "")
++names = re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", text, re.M)
++sys.stdout.write("\n".join(dict.fromkeys(name.replace("\t", " ").strip() for name in names)))
+ ')
+ elif has_cmd node; then
+   parsed=$(printf '%s' "$payload" | node -e '
+@@ -101,6 +118,7 @@ process.stdin.on("end", () => {
+   try { const data = JSON.parse(raw); process.stdout.write(String((data.tool_input || {}).command || "")); } catch (error) {}
+ });
+ ')
++  patch_files=""
+ else
+   block "python3 or node is required to read the hook payload."
+ fi
+@@ -178,6 +196,21 @@ case "${cwd:-$HARNESS_ROOT}" in
+   *) work_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$cwd") ;;
+ esac
+ [ -d "$work_root" ] && work_root=$(CDPATH='' cd "$work_root" && pwd -P)
++# resolve_subject PATH  Sets path (absolute, resolved) and subject (relative to the project when inside it).
++resolve_subject() {
++  # Resolve `..`, `//`, `/./`, and symlinks before any rule sees the path.
++  if has_cmd python3; then
++    path=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.join(sys.argv[2], os.path.expanduser(sys.argv[1]))))' "$1" "${cwd:-$HARNESS_ROOT}")
++  else
++    path=$(node -e 'const p = require("path"); process.stdout.write(p.resolve(process.argv[2], process.argv[1]))' "$1" "${cwd:-$HARNESS_ROOT}")
++  fi
++  subject=$path
++  case "$subject" in
++    "$HARNESS_ROOT"/*) subject=${subject#"$HARNESS_ROOT"/} ;;
++    "$work_root"/*) subject=${subject#"$work_root"/} ;;
++  esac
++}
++subjects=""
+ case "$tool_name" in
+   Bash)
+     # Without the Python parser no write target can be known; fail closed.
+@@ -186,18 +219,26 @@ case "$tool_name" in
+     ;;
+   Write|Edit|MultiEdit|NotebookEdit)
+     [ -n "$path" ] || block "$tool_name call carries no file path."
+-    # Resolve `..`, `//`, `/./`, and symlinks before any rule sees the path.
+-    if has_cmd python3; then
+-      path=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.join(sys.argv[2], os.path.expanduser(sys.argv[1]))))' "$path" "${cwd:-$HARNESS_ROOT}")
+-    else
+-      path=$(node -e 'const p = require("path"); process.stdout.write(p.resolve(process.argv[2], process.argv[1]))' "$path" "${cwd:-$HARNESS_ROOT}")
+-    fi
+-    subject=$path
+-    case "$subject" in
+-      "$HARNESS_ROOT"/*) subject=${subject#"$HARNESS_ROOT"/} ;;
+-      "$work_root"/*) subject=${subject#"$work_root"/} ;;
+-    esac
++    resolve_subject "$path"
+     verdict=$("$PERMIT" check --path "$path" --project "$HARNESS_ROOT" 2>&1) || block "denied write to $path. $verdict"
++    subjects=$subject
++    ;;
++  apply_patch)
++    has_cmd python3 || block "python3 is required for the guard to read a patch."
++    [ -n "$patch_files" ] || block "apply_patch call names no file."
++    # Split on newlines only, without globbing the names.
++    old_ifs=$IFS
++    IFS=$nl
++    set -f
++    for patch_file in $patch_files; do
++      IFS=$old_ifs
++      resolve_subject "$patch_file"
++      verdict=$("$PERMIT" check --path "$path" --project "$HARNESS_ROOT" 2>&1) || block "denied write to $path. $verdict"
++      subjects="$subjects${subjects:+$nl}$subject"
++      IFS=$nl
++    done
++    set +f
++    IFS=$old_ifs
+     ;;
+ esac
+ 
+@@ -242,11 +283,18 @@ is_phase_artifact() {
+ }
+ if [ "$phase" != "build" ]; then
+   case "$tool_name" in
+-    Write|Edit|MultiEdit|NotebookEdit)
+-      case "$subject" in
+-        /*) ;;
+-        *) is_phase_artifact "$subject" || block "the $phase phase does not edit project files ($subject). Close it and open build: scripts/harness $phase done, then scripts/harness build start." ;;
+-      esac
++    Write|Edit|MultiEdit|NotebookEdit|apply_patch)
++      old_ifs=$IFS
++      IFS=$nl
++      set -f
++      for subject in $subjects; do
++        case "$subject" in
++          /*) ;;
++          *) is_phase_artifact "$subject" || { IFS=$old_ifs; block "the $phase phase does not edit project files ($subject). Close it and open build: scripts/harness $phase done, then scripts/harness build start."; } ;;
++        esac
++      done
++      set +f
++      IFS=$old_ifs
+       ;;
+     Bash)
+       targets=$("$PERMIT" targets --command "$command" --project "$work_root" --cwd "${cwd:-$HARNESS_ROOT}" 2>/dev/null || :)
+diff --git a/scripts/permit.py b/scripts/permit.py
+index 7a7d4fa..b613d08 100755
+--- a/scripts/permit.py
++++ b/scripts/permit.py
+@@ -57,7 +57,8 @@ PROBES = (".git/HEAD", ".env", ".ssh/id_rsa", "scripts/hooks/require-phase.sh",
+           "scripts/permit.py", "scripts/guard-version", "scripts/knowledge-trust.sh", "schemas/denylist.default",
+           ".harness-denylist", ".harness-db/runs/x/state", ".harness-db/records/verify.state",
+           ".harness-db/trust/x", ".harness-db/targets/x/db/records/verify.state", ".claude/settings.json",
+-          ".claude/settings.local.json", ".claude/CLAUDE.md")
++          ".claude/settings.local.json", ".claude/CLAUDE.md", ".config/harness/config.json",
++          ".config/harness/root", ".config/harness/updater.json", ".codex/hooks.json", ".codex/config.toml")
+ 
+ 
+ class Unparseable(Exception):
+diff --git a/tests/harness-hook.sh b/tests/harness-hook.sh
+index a2a9c21..76a7796 100755
+--- a/tests/harness-hook.sh
++++ b/tests/harness-hook.sh
+@@ -177,6 +177,20 @@ bash_call 0 'grep -n HARNESS_HOOK_DISABLE scripts/hooks/require-phase.sh schemas
+ bash_call 0 'wc -l ~/.claude/CLAUDE.md .claude/settings.json 2>/dev/null; ls scripts/hooks/'
+ bash_call 0 'python3 -c "print(open(\"schemas/denylist.default\").read()[:10])"'
+ bash_call 0 'echo note > /tmp/harness-hook-scratch.txt'
++# Codex apply_patch: every file the patch names is judged like a Write.
++patch_call() {
++  hook "$1" "$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"apply_patch","tool_input":{"input":sys.argv[1]},"cwd":sys.argv[2]}))' "$2" "$H")"
++}
++patch_call 0 "$(printf '*** Begin Patch\n*** Update File: progress.md\n@@\n+note\n*** End Patch\n')"
++patch_call 2 "$(printf '*** Begin Patch\n*** Update File: progress.md\n+note\n*** Add File: docs/new.md\n+x\n*** End Patch\n')"
++expect_output "plan phase does not edit project files (docs/new.md)"
++patch_call 2 "$(printf '*** Begin Patch\n*** Update File: tasks/a.json\n*** Move to: src/*.c\n*** End Patch\n')"
++expect_output "plan phase does not edit project files (src/\*.c)"
++patch_call 2 "$(printf '*** Begin Patch\n*** Delete File: scripts/guard-version\n*** End Patch\n')"
++expect_output "denied write"
++patch_call 2 '*** Begin Patch
++*** End Patch'
++expect_output "names no file"
+ 
+ # Build edits the project, and each call counts as a step.
+ "$CLI" contract waive "fixture task" && "$CLI" plan "done" >/dev/null
+@@ -184,7 +198,8 @@ bash_call 0 'echo note > /tmp/harness-hook-scratch.txt'
+ before=$(steps_used)
+ hook 0 '{"tool_name":"Write","tool_input":{"file_path":"docs/setup.md"}}'
+ bash_call 0 'rm -rf build && echo ok > docs/notes.md'
+-[ "$(steps_used)" -eq $((before + 2)) ] || fail "expected two more steps after two tool calls, got $(steps_used)"
++patch_call 0 "$(printf '*** Begin Patch\n*** Add File: docs/new.md\n+x\n*** End Patch\n')"
++[ "$(steps_used)" -eq $((before + 3)) ] || fail "expected three more steps after three tool calls, got $(steps_used)"
+ 
+ # The hook permits continue so an agent can resume after an explicit user
+ # instruction in the current conversation; the required evaluation note remains
+diff --git a/tests/permit.sh b/tests/permit.sh
+index 456864e..0fa5d40 100755
+--- a/tests/permit.sh
++++ b/tests/permit.sh
+@@ -190,6 +190,30 @@ for command in "printf '%s\\n' HARNESS_REVIEWER_CMD" 'declare -p HARNESS_REVIEWE
+   'git rebase --abort' 'git merge --abort'; do
+   allow_cmd "$command"
+ done
++# The machine's harness config and Codex's hooks hold the guard's switches: a tool call
++# may not write them, and only the guarded sections are refused to harness config.
++deny_path "$HOME/.config/harness/config.json"
++deny_path "$HOME/.config/harness/root"
++deny_path "$HOME/.config/harness/updater.json"
++deny_path "$HOME/.codex/hooks.json"
++deny_path "$HOME/.codex/config.toml"
++allow_path "$HOME/.config/harness/task-managers.json"
++allow_path "$HOME/.codex/sessions/x.jsonl"
++for command in 'echo {} > ~/.config/harness/config.json' 'rm -f ~/.config/harness/root' 'cp /tmp/h.json ~/.codex/hooks.json' \
++  'sed -i s/true/false/ "$HOME/.config/harness/config.json"' \
++  "scripts/harness config update --section hooks --values '{\"phase_guard\":false}'" \
++  "harness config update --values '{\"todo_gate\":\"off\"}' --section workflow" \
++  "python3 scripts/harness_config.py update --section=typesafe --values '{}'" \
++  "python3 -c \"import os; open(os.path.expanduser('~/.config/harness/config.json'), 'w').write('{}')\"" \
++  "python3 -c \"open('/tmp/agent/.codex/hooks.json', 'w')\""; do
++  deny_cmd "$command"
++done
++for command in 'cat ~/.config/harness/config.json' 'scripts/harness config show' \
++  "scripts/harness config update --section dispatch --values '{\"enabled\":true}'" \
++  'scripts/harness jev on' 'scripts/harness jev off' 'scripts/harness jev status' \
++  "python3 -c \"print(open('$HOME/.config/harness/config.json').read())\""; do
++  allow_cmd "$command"
++done
+ PY_PERMIT="$HARNESS_ROOT_UNDER_TEST/scripts/permit.py"
+ # The hook exports the payload's session; --session-id may name only that one.
+ HARNESS_SESSION_ID=abc

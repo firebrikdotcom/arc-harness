@@ -29,6 +29,12 @@ pub struct HookSettings {
     pub retrieval_reminder: bool,
     #[serde(default = "default_true")]
     pub phase_guard: bool,
+    #[serde(default = "default_true")]
+    pub jev_effort: bool,
+    #[serde(default = "default_true")]
+    pub jev_failure: bool,
+    #[serde(default = "default_true")]
+    pub jev_handoff: bool,
 }
 
 fn default_true() -> bool {
@@ -47,6 +53,9 @@ impl Default for HookSettings {
             session_log_cleanup: true,
             retrieval_reminder: true,
             phase_guard: true,
+            jev_effort: true,
+            jev_failure: true,
+            jev_handoff: true,
         }
     }
 }
@@ -172,7 +181,7 @@ fn load_hooks_from(path: &std::path::Path) -> io::Result<HookSettings> {
                     let Some(fields) = settings.as_object_mut() else {
                         return Err(io::Error::other("hooks settings must be an object"));
                     };
-                    fields.remove("_doc");
+                    fields.retain(|key, _| !key.starts_with("_doc"));
                     let mut merged =
                         serde_json::to_value(HookSettings::default()).map_err(io::Error::other)?;
                     merged.as_object_mut().unwrap().extend(fields.clone());
@@ -186,7 +195,13 @@ fn load_hooks_from(path: &std::path::Path) -> io::Result<HookSettings> {
     }
 }
 
-pub fn save_hooks_and_apply(settings: HookSettings) -> io::Result<()> {
+// The hook dispatcher reads these switches on every event, so saving the
+// config is all a change needs: no installer run and no agent restart.
+pub fn save_hooks(settings: HookSettings) -> io::Result<()> {
+    save_hooks_to(&path(), settings)
+}
+
+fn save_hooks_to(path: &std::path::Path, settings: HookSettings) -> io::Result<()> {
     let _lock = WRITE_LOCK
         .lock()
         .map_err(|_| io::Error::other("settings lock unavailable"))?;
@@ -196,7 +211,7 @@ pub fn save_hooks_and_apply(settings: HookSettings) -> io::Result<()> {
         .arg(writer)
         .arg("update")
         .arg("--file")
-        .arg(path())
+        .arg(path)
         .arg("--section")
         .arg("hooks")
         .arg("--values")
@@ -206,16 +221,6 @@ pub fn save_hooks_and_apply(settings: HookSettings) -> io::Result<()> {
         return Err(io::Error::other(
             String::from_utf8_lossy(&output.stderr).to_string(),
         ));
-    }
-
-    let installer =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-hooks.sh");
-    let output = Command::new("sh").arg(installer).output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "settings saved but hooks could not be applied: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
     }
     Ok(())
 }
@@ -357,6 +362,31 @@ mod tests {
         assert!(!saved.session_startup);
         assert!(saved.workflow_audit);
         assert!(!saved.workflow_gate);
+        assert!(saved.jev_effort && saved.jev_failure && saved.jev_handoff);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_hook_settings_writes_config_only_and_reads_back() {
+        let dir = env::temp_dir().join(format!("audit-hooks-save-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.json");
+        let claude = dir.join(".claude/settings.json");
+        fs::create_dir_all(&dir).unwrap();
+        let settings = HookSettings {
+            jev_effort: false,
+            jev_handoff: false,
+            retrieval_reminder: false,
+            ..HookSettings::default()
+        };
+        save_hooks_to(&path, settings).unwrap();
+        let saved = load_hooks_from(&path).unwrap();
+        assert_eq!(saved, settings);
+        assert!(saved.jev_failure);
+        let document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(document["hooks"]["jev_effort"], false);
+        // Saving never runs the installer, so no agent settings appear.
+        assert!(!claude.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

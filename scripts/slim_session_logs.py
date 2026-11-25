@@ -190,6 +190,13 @@ def sweep(roots, idle: float, everything: bool, dry_run: bool) -> dict:
         return totals
 
 
+def spawn() -> None:
+    """Start a detached default sweep and return at once; it reads and writes no inherited descriptor."""
+    # Session hooks pass their payload on stdin; the sweep needs none of it.
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve())], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--all", action="store_true", help="also slim logs last written before the first sweep")
@@ -199,9 +206,7 @@ def main() -> int:
     parser.add_argument("--spawn", action="store_true", help="start a detached sweep and return at once")
     args = parser.parse_args()
     if args.spawn:
-        # Session hooks pass their payload on stdin; the sweep needs none of it.
-        subprocess.Popen([sys.executable, __file__], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        spawn()
         return 0
     totals = sweep(args.root or DEFAULT_ROOTS, args.idle, args.all, args.dry_run)
     print(json.dumps(totals))

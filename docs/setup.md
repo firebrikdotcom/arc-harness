@@ -74,7 +74,7 @@ Every software project the harness touches gets a whiteboard of its components i
 
 ### Automatic initialisation at session start
 
-When **Session startup** is enabled in Workbench → Harness hooks, `scripts/install-hooks.sh` registers the automatic initializer for Claude Code and Codex. Each new session then initializes its project, whether that is a linked git worktree, a main checkout, or a plain directory:
+When the **Session startup** switch (`hooks.session_startup`) is on, the `session_startup` plugin of the [hook dispatcher](#hook-dispatcher) runs the automatic initializer (`scripts/hooks/auto-init.sh`) for Claude Code and Codex. Each new session then initializes its project, whether that is a linked git worktree, a main checkout, or a plain directory:
 
 1. The project root (the git toplevel when inside a repository, otherwise the directory itself) is registered as a harness target with `scripts/harness-target.sh register`. Registration lives under `HARNESS_DB_ROOT/targets/<name>-<hash>/` and never writes inside the project, so tracked files stay clean. The home directory, `/`, and the harness root are never registered.
 2. `scripts/init.sh --project ROOT --auto` runs the detected project-owned setup commands non-interactively, but only when the fingerprint of the bootstrap inputs (`Makefile`, `package.json`, the Node lockfiles listed below, `composer.json`, `composer.lock`, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`) differs from the last successful run for that target. The commands run in the background with their output in `targets/<id>/bootstrap.log`; `targets/<id>/bootstrap.state` records `STATUS` (`running`, `ok`, `failed`), `FINGERPRINT`, `EXIT`, and `PID`. A failed bootstrap is reported on later starts but not retried until the inputs change or someone runs `scripts/init.sh --project ROOT --yes`.
@@ -87,7 +87,7 @@ Once registered, harness commands use the target database at `targets/<id>/db/`.
 
 Without a native identity, manual commands retain `runs/current` and `records/` for compatibility. Set `HARNESS_SESSION_ID` consistently on phase commands, verification, review, and child processes when working manually across separate terminals. Existing legacy runs remain available to manual commands and are neither reset nor aborted. Check records include their run ID; an earlier run's record cannot satisfy a new session run's gate.
 
-The installed SessionStart adapter binds the payload identity before bootstrap and routing, and writes the native environment file independently of audit collection. Terminal commands use their native `CODEX_THREAD_ID`. The installed command observer selects the payload session's run. Run `scripts/install-hooks.sh` after updating to install these adapters; existing unrelated hook groups are preserved. New native sessions load the updated hook configuration; already running sessions keep their loaded hooks. `scripts/harness-target.sh list` shows registered targets.
+The hook dispatcher binds the payload identity before bootstrap and routing, and writes the native environment file itself, whatever the plugin switches say. Terminal commands use their native `CODEX_THREAD_ID`. The installed command observer selects the payload session's run. Run `scripts/install-hooks.sh` once to install the dispatcher; existing unrelated hook groups are preserved. After that, updates to the checkout's plugins apply on the next event, also in running sessions. `scripts/harness-target.sh list` shows registered targets.
 
 Detected bootstrap inputs:
 
@@ -245,7 +245,7 @@ sh tests/permit.sh
 
 Without `python3`, the Node fallback (used by `scripts/action.sh`) applies only the `command` and `path` regexes and refuses any command that names a guard path; the phase guard itself refuses every shell call without `python3`, since it cannot know what the call writes.
 
-`scripts/action.sh validate` runs this check after schema validation. The phase guard hook runs it on every real Write, Edit, and Bash call, so the check and the action are the same event.
+`scripts/action.sh validate` runs this check after schema validation. The phase guard runs it on every real Write, Edit, and Bash call, and on Codex shell and `apply_patch` calls, so the check and the action are the same event.
 
 For an authorized rebase of a task branch, the default permits
 `git push --force-with-lease=<ref>:<expected-commit> origin <branch>` when the expected
@@ -333,15 +333,15 @@ Findings follow `schemas/review-findings.schema.json`: `tree_hash`, `reviewer`, 
 
 ### Repeated-failure stop
 
-`scripts/failure_budget.py` runs on every shell call's result (PostToolUse, and PostToolUseFailure in Claude Code; installed by `scripts/install-hooks.sh`). It keys a failure by the command and signs it by the normalized error (numbers, hashes, and temporary paths removed) and reports it to `harness failure`. The same command failing with the same error twice in a row (`HARNESS_BUDGET_REPEAT_FAILURES`, default 2; 0 disables) pauses the run on the `repeat_failure` budget, and the notice goes back to the agent. A different error restarts the count; a success clears it. Resuming needs the user and a `harness continue` note that states the new approach, which clears the count. Only digests and the error's first line are stored. The guard refuses `harness failure` from a tool call, so the agent cannot reset it.
+`scripts/failure_budget.py` runs on every shell call's result as the `failure_tracking` plugin (PostToolUse, and PostToolUseFailure in Claude Code; switch `hooks.failure_tracking`). It keys a failure by the command and signs it by the normalized error (numbers, hashes, and temporary paths removed) and reports it to `harness failure`. The same command failing with the same error twice in a row (`HARNESS_BUDGET_REPEAT_FAILURES`, default 2; 0 disables) pauses the run on the `repeat_failure` budget, and the notice goes back to the agent. A different error restarts the count; a success clears it. Resuming needs the user and a `harness continue` note that states the new approach, which clears the count. Only digests and the error's first line are stored. The guard refuses `harness failure` from a tool call, so the agent cannot reset it.
 
 ### Hook payload size
 
-The todo gate, the Workflow audit hook and the repeated-failure stop read their hook payload through `scripts/hook_input.py`. Prompts and tool inputs keep a 1 MB limit, and a larger one is refused. A post-tool payload carries whatever the tool returned, such as a generated image as 2-3 MB of base64, and the hooks only read its status fields. So when a PostToolUse or PostToolUseFailure payload is over 1 MB (up to 64 MB), its `tool_response` is reduced to the status fields, the last 64 KB of `stdout`, `stderr` and `output`, and `omitted_bytes`. The call is then audited and checked as usual instead of being reported to the agent as blocked.
+The hook dispatcher reads every payload through `scripts/hook_input.py`. Prompts and tool inputs keep a 1 MB limit; a larger one is refused (exit 2 on PreToolUse and UserPromptSubmit when a closed plugin would have run). A post-tool payload carries whatever the tool returned, such as a generated image as 2-3 MB of base64, and the hooks only read its status fields. So when a PostToolUse or PostToolUseFailure payload is over 1 MB (up to 64 MB), its `tool_response` is reduced to the status fields, the last 64 KB of `stdout`, `stderr` and `output`, and `omitted_bytes`. The call is then audited and checked as usual instead of being reported to the agent as blocked.
 
 ### Images in session logs
 
-Codex and Claude Code write every image the model saw or made into their own session logs as base64 (`~/.codex/sessions`, `~/.claude/projects`). `scripts/install-hooks.sh` adds `scripts/slim_session_logs.py --spawn` to SessionStart and SessionEnd for both agents, which starts a detached sweep. The sweep replaces each image with a one-line note naming its type and size; a Codex generated image keeps `savedPath`, where the file stays. It only rewrites logs that have been unchanged for 30 minutes and that no process holds open, by an atomic replace that is abandoned if the file changed meanwhile, and it never touches thinking signatures or text that merely contains a data URI. Logs last written before the first sweep (recorded in `.harness-db/session-slim.json`) are left alone. A resumed session sees the note, not the picture.
+Codex and Claude Code write every image the model saw or made into their own session logs as base64 (`~/.codex/sessions`, `~/.claude/projects`). The `session_log_cleanup` plugin runs `scripts/slim_session_logs.py --spawn` at SessionStart and SessionEnd for both agents, which starts a detached sweep. The sweep replaces each image with a one-line note naming its type and size; a Codex generated image keeps `savedPath`, where the file stays. It only rewrites logs that have been unchanged for 30 minutes and that no process holds open, by an atomic replace that is abandoned if the file changed meanwhile, and it never touches thinking signatures or text that merely contains a data URI. Logs last written before the first sweep (recorded in `.harness-db/session-slim.json`) are left alone. A resumed session sees the note, not the picture.
 
 ```sh
 scripts/slim_session_logs.py --dry-run --all   # what the older logs would free, changing nothing
@@ -647,7 +647,7 @@ hour), and every helper is told to send no progress messages and report once. A 
 sets that table is skipped, and the file is restored when `codex features list` rejects the result
 (`HARNESS_CODEX_BIN` picks the Codex binary for that check). New Codex sessions load the settings.
 
-Worktree cleanup is automatic: `scripts/install-hooks.sh` registers `scripts/worktree_cleanup.py`,
+Worktree cleanup is automatic: the `worktree_cleanup` plugin runs `scripts/worktree_cleanup.py`,
 which runs detached at session start and after a merge-like shell command (`git merge`, `rebase`,
 `pull`, `cherry-pick`, `am`). It removes a linked worktree only when it is unlocked, clean (no
 uncommitted or untracked files, no merge or rebase in progress), its commit is also on another branch,
@@ -713,20 +713,88 @@ sh tests/install-guides.sh
 
 The `Makefile` deliberately has no `format`, `lint`, `typecheck`, `test`, or `build` targets, so `scripts/verify.sh` detection is unchanged.
 
+## Hook dispatcher
+
+`scripts/install-hooks.sh` writes one entry per event: seven in `~/.claude/settings.json` (SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop) and six in `~/.codex/hooks.json` (the same without PostToolUseFailure, which Codex does not have). Every entry runs `python3 "<harness root>/scripts/hook_dispatch.py" --agent claude-code` (or `codex`), with matcher `.*` on the tool events and timeouts of 45 seconds for PreToolUse, 40 for the post-tool events, 20 for UserPromptSubmit, 30 for SessionStart, 10 for Stop and 5 for SessionEnd. The installer replaces the harness entries it wrote before, including the separate scripts earlier versions registered, keeps every other hook, and backs up each file before rewriting it. It also records this checkout in `~/.config/harness/root` for the guard-version check.
+
+```sh
+scripts/install-hooks.sh            # ~/.claude/settings.json and ~/.codex/hooks.json, with backups
+scripts/install-hooks.sh --dry-run
+scripts/install-hooks.sh --uninstall
+```
+
+On every event the dispatcher reads `~/.config/harness/config.json` and runs, in the order of `ORDER` in `scripts/hook_plugins/__init__.py`, each plugin whose `hooks.*` switch is on and whose event, agent, tool and session-start source match. A switch therefore applies on the next event, with no reinstall and no session restart; the installer ignores the switches. A switch missing from the file counts as on, and an unreadable file falls back to the defaults, which turn everything on. Plugins are imported per event, so an updated checkout applies to running sessions too.
+
+| Plugin | Switch (`hooks.*`) | Events | Tools | On failure |
+| --- | --- | --- | --- | --- |
+| `phase_guard` | `phase_guard` | PreToolUse | Claude Code `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Bash`; Codex shell tools and `apply_patch` | closed |
+| `todo_gate` | `workflow_gate` | UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure | all | closed on UserPromptSubmit and PreToolUse while `workflow.todo_gate` is `enforce` or `.harness-enforce` marks the project; open otherwise |
+| `command_observer` | `command_observer` | PreToolUse | `Bash`, `exec_command` | open |
+| `jev_search` | `retrieval_reminder` | PreToolUse, Claude Code only | `Grep`, `Glob` | open |
+| `session_startup` | `session_startup` | SessionStart (startup, resume, clear) | | open |
+| `session_log_cleanup` | `session_log_cleanup` | SessionStart, SessionEnd | | open |
+| `worktree_cleanup` | `worktree_cleanup` | SessionStart, PostToolUse | shell tools | open |
+| `failure_tracking` | `failure_tracking` | PostToolUse, PostToolUseFailure | shell tools | open |
+| `jev_failure` | `jev_failure` | PostToolUse, PostToolUseFailure | shell tools | open |
+| `jev_effort` | `jev_effort` | UserPromptSubmit | | open |
+| `jev_handoff` | `jev_handoff` | Stop | | open |
+| `audit` | `workflow_audit` | all seven, also after a deny | all | open |
+
+Shell tools are `Bash`, `shell`, `exec_command`, `local_shell` and `container.exec`. The three Jev switches are independent of `workflow_gate` and `failure_tracking`: turning the todo gate or the repeated-failure stop off no longer turns off the effort or next-step advice, and each Jev plugin still asks only when Jev checkpoints are enabled ([Jev decision checkpoints](jev-checkpoints.md)).
+
+Each plugin runs with its output captured (it reports only through its result), its exceptions caught, and its time capped at its own budget or the event's remaining time, whichever is shorter. A closed plugin that fails, times out, has no time left, or cannot be imported denies a PreToolUse or UserPromptSubmit event with `HARNESS BLOCK: <plugin> unavailable (<reason>)`. An open plugin that fails leaves `HARNESS HOOK: <plugin> skipped (<reason>)` on stderr and the event carries on. After the first deny, the remaining plugins are skipped except `audit`. An oversized or unreadable payload, or a dispatcher crash, exits 2 on PreToolUse and UserPromptSubmit when a closed plugin would have run, and 0 otherwise.
+
+The plugins' answers are merged per event:
+
+- PreToolUse: any deny exits 2 with the deny messages on stderr, one per line. Otherwise context lines go out as one `hookSpecificOutput.additionalContext` JSON on stdout; with none, the dispatcher exits 0 silently.
+- UserPromptSubmit: any deny exits 2 with the messages on stderr; otherwise context lines are printed as plain stdout.
+- SessionStart: context lines are printed as plain stdout. Before any plugin runs, the dispatcher writes `export HARNESS_SESSION_ID=...` once to `CLAUDE_ENV_FILE`, whatever the switches say.
+- PostToolUse, PostToolUseFailure: any feedback exits 2 with it on stderr, the pause notice before the `Jev next step:` line; otherwise exit 0.
+- Stop, SessionEnd: always `{}` on stdout and exit 0, even when the dispatcher itself fails.
+
+The `audit` plugin records a PreToolUse call refused by any plugin as a `workflow.tool_denied` event with the tool, its label or command, and the deny reasons, instead of `tool_started`; nothing about the call stays pending. A refused prompt is not recorded.
+
+Cursor does not use the dispatcher: its hooks call `scripts/workflow_gate.py` directly (see [Audited todo enforcement](#audited-todo-enforcement)).
+
+### Hook protection patch
+
+The denylist keeps agents from writing the guard files, so the protected half of this change ships as `patches/hook-dispatch-protection.patch`, for a person to apply from the harness root:
+
+- `.claude/settings.json`: removes the project's own `require-phase.sh` entry; the `phase_guard` plugin takes it over.
+- `scripts/hooks/require-phase.sh`: judges Codex `apply_patch` calls, every file the patch adds, updates, deletes or moves to like a Write.
+- `schemas/denylist.default`, `scripts/permit.py`: protect `~/.config/harness/config.json`, `~/.config/harness/root`, `~/.config/harness/updater.json`, `~/.codex/hooks.json` and `~/.codex/config.toml` as write targets and in inline code, and refuse `harness config update|set --section hooks|workflow|typesafe` from a tool call, so the switches, the todo gate mode and the Jev settings stay the person's.
+- `tests/harness-hook.sh`, `tests/permit.sh`: the matching regression cases.
+
+Install the dispatcher first, then apply the patch:
+
+```sh
+scripts/install-hooks.sh
+git apply --check patches/hook-dispatch-protection.patch
+git apply patches/hook-dispatch-protection.patch
+```
+
+Until the patch is applied, `phase_guard` leaves Claude Code calls in a checkout whose `.claude/settings.json` still registers `require-phase.sh` to that entry, so no call is judged or counted twice, and it hands each file of a Codex `apply_patch` to the older script as a separate Write. Applying the patch before installing the dispatcher would leave Claude Code without a phase guard in between.
+
 ## Phase Guard Hook
 
-`.claude/settings.json` registers `scripts/hooks/require-phase.sh` as a Claude Code `PreToolUse` hook for `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, and `Bash`. The hook binds to the session in its payload, asks `scripts/harness status` for that session's run, and blocks the tool call (exit 2) unless a phase is active and the run is not paused, stale, complete, aborted, or expired. A Bash call that is one plain bookkeeping invocation of this harness's own CLI (`plan`, `build`, `review start|submit|done`, `status`, `step`, `continue`, `contract`, `brief`, `workflow`, `prune`, `advise`, `route`, or `scripts/action.sh validate ...`; optionally after `cd DIR &&`; the executable resolving to this checkout or the top of a git worktree of it, a bare name resolving through `PATH`; `--session-id` only when it names the hook's own session) skips the other checks so the agent can open a phase. Any other subcommand, such as `budget`, is judged like every command; a chained command such as `scripts/harness plan start; rm -rf build`, a newline, a redirect, a substitution, or another binary named `scripts/harness` is judged like any other command. The hook permits `scripts/harness continue` because it cannot inspect chat context; agents may use it only after an explicit current-conversation user instruction and must retain the required evaluation note. It refuses agent-issued `scripts/harness abort`, `failure`, and `scripts/knowledge-trust.sh approve`, alone or chained; `review submit` is allowed through to the CLI, which verifies a one-time native chat receipt or asks a person to confirm at the terminal. Once a phase is active, it also refuses calls in a project other than the run's own (`Target:` in `harness status`).
+The `phase_guard` plugin of the [hook dispatcher](#hook-dispatcher) runs `scripts/hooks/require-phase.sh` on PreToolUse for Claude Code's `Write`, `Edit`, `MultiEdit`, `NotebookEdit` and `Bash`, and for Codex's shell tools (`shell`, `exec_command`, `local_shell`, `container.exec`, passed to the script as a `Bash` call with one command string) and `apply_patch`. It runs the copy in the checkout the call works in (the git top level of the payload's `cwd` or the tool's `workdir`), with `CLAUDE_PROJECT_DIR` set to that checkout, and only where the checkout ships both `scripts/hooks/require-phase.sh` and `scripts/guard-version`; a stale worktree thus keeps its own rules and its guard-version check. The plugin fails closed. The hook binds to the session in its payload, asks `scripts/harness status` for that session's run, and blocks the tool call (exit 2) unless a phase is active and the run is not paused, stale, complete, aborted, or expired. A Bash call that is one plain bookkeeping invocation of this harness's own CLI (`plan`, `build`, `review start|submit|done`, `status`, `step`, `continue`, `contract`, `brief`, `workflow`, `prune`, `advise`, `route`, or `scripts/action.sh validate ...`; optionally after `cd DIR &&`; the executable resolving to this checkout or the top of a git worktree of it, a bare name resolving through `PATH`; `--session-id` only when it names the hook's own session) skips the other checks so the agent can open a phase. Any other subcommand, such as `budget`, is judged like every command; a chained command such as `scripts/harness plan start; rm -rf build`, a newline, a redirect, a substitution, or another binary named `scripts/harness` is judged like any other command. The hook permits `scripts/harness continue` because it cannot inspect chat context; agents may use it only after an explicit current-conversation user instruction and must retain the required evaluation note. It refuses agent-issued `scripts/harness abort`, `failure`, and `scripts/knowledge-trust.sh approve`, alone or chained; `review submit` is allowed through to the CLI, which verifies a one-time native chat receipt or asks a person to confirm at the terminal. Once a phase is active, it also refuses calls in a project other than the run's own (`Target:` in `harness status`).
 
 Before the phase check, the hook refuses a guard older than the installed harness, applies the denylist to the files the command would write or the write path, and refuses to work while a `knowledge/` folder is unapproved. Plan and review do not change the project: outside build, project writes are blocked except their own artifacts (`progress.md`, `tasks/`, `task.json`, `review-findings.json`); files outside the project stay writable. Every allowed call is then recorded with `scripts/harness step --note "tool:NAME"`, so the step budget counts real tool calls instead of self-reports. Use `HARNESS_BUDGET_TIME_MIN=<n>` only for a deliberately time-boxed run. Tokens stay `unknown` because the hook payload carries no token counts.
 
-A person can switch the hook off for one session by exporting `HARNESS_HOOK_DISABLE=1` in the environment Claude Code starts from. The denylist refuses setting that variable inside agent commands, so the agent cannot do it for itself; mentioning it (for example in a grep) is fine.
+A person can switch the hook off for one session by exporting `HARNESS_HOOK_DISABLE=1` in the environment Claude Code or Codex starts from, or for every session by turning `hooks.phase_guard` off in Workbench → **Harness hooks**. The denylist refuses setting that variable inside agent commands, so the agent cannot do it for itself; mentioning it (for example in a grep) is fine.
 
 Agents run permitted commands and long-lived local services through their own shell tools, using a persistent command session for the latter. A protected setting such as `HARNESS_DB_ROOT` remains human-controlled; when a test needs an isolated root, use a task-provided wrapper that scopes the setting to its child process rather than asking the user to launch the test or changing the harness database location.
 
-The hook is enforcement for Claude Code only. Other agents still rely on the written rules. Run its regression test with:
+The guard covers Claude Code and Codex. Other agents still rely on the written rules. Run its regression test with:
 
 ```sh
 sh tests/harness-hook.sh
+```
+
+A shell test started from inside an agent session inherits that session's identity and would bind its harness commands to the live run, and the `harness` CLI would hand itself to the pinned `~/.local/bin/harness-runtime`. Run such tests isolated, so they use only their own fixtures:
+
+```sh
+env -u HARNESS_SESSION_ID -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u HARNESS_ROOT HARNESS_RUNTIME_ACTIVE=1 sh tests/harness-hook.sh
 ```
 
 `scripts/verify.sh` automatically detects common Make, JavaScript/TypeScript, PHP, Go, Rust, and Bash commands. It runs available checks and skips missing checks clearly, and it never runs a command that rewrites files: only `format-check`, `fmt-check`, `check-format` Make targets and `format:check` or `prettier:check` scripts are used, and a plain `format` target or script is reported as a skip. When the project being verified is this harness itself (it has `scripts/harness` and `tests/*.sh`), the `harness:tests` check runs every script in `tests/`, each without an inherited `HARNESS_REQUIRED_CHECKS` so its fixtures keep their own requirements while the override still applies to the harness itself. Each run ends by writing its selected session's `verify.state` (legacy manual runs use `.harness-db/records/verify.state`), which `scripts/harness build done` requires.
@@ -795,20 +863,12 @@ See [Jev decision checkpoints](jev-checkpoints.md) for version 2 batched Choice/
 
 ### Jev hooks for interactive sessions
 
-Interactive Claude Code and Codex sessions bypass `harness launch`, so additive hooks cover them. `scripts/hooks/session-route.sh` (SessionStart) records one task-entry route when the working directory is a harness target, using only enum metadata derived from git and harness state, and prints one context line: the route observed in shadow mode, the route to follow when `harness jev` is on and Jev is confident enough, or that the main agent decides. `scripts/observe_commands.py` (installed PreToolUse observer for Bash) keeps a checksum count of commands in the active run and notifies `phase_checkpoint.py tool-repeat` on the third identical command, which no longer asks Jev or labels anything; it stores no command text and always exits 0. `scripts/retrieval-reminder.sh` (PreToolUse for Grep and Glob, Claude Code only) acts on the first Grep or Glob of a session inside a registered target: when the active run has no `scripts/jg.sh` retrieval record it adds one line of context naming the exact wrapper command, and every later Grep or Glob in that session is silent. It is silent without `HARNESS_JEV_CHECKPOINTS=1`, for targets carrying `.harness-no-upload`, and outside registered targets; it stores only a checksum of the session id under `retrieval-reminders/` in the target database, never blocks, and always exits 0. It lives outside `scripts/hooks/` because the default denylist reserves that directory for human edits. Install or remove all entries with:
-
-```sh
-scripts/install-hooks.sh            # ~/.claude/settings.json and ~/.codex/hooks.json, with backups
-scripts/install-hooks.sh --dry-run
-scripts/install-hooks.sh --uninstall
-```
-
-The installer only touches hook groups whose command points at these scripts, and writes the Grep/Glob reminder only to the Claude Code settings file. It also installs the enforcing `scripts/failure_budget.py` (repeated-failure stop) and `scripts/workflow_gate.py` (todo gate) hooks and records the installed harness root for the guard-version check. None of them replaces `scripts/hooks/require-phase.sh`, the phase guard.
+Interactive Claude Code and Codex sessions bypass `harness launch`, so plugins of the [hook dispatcher](#hook-dispatcher) cover them. `scripts/hooks/session-route.sh` (SessionStart, chained by auto-init in the `session_startup` plugin) records one task-entry route when the working directory is a harness target, using only enum metadata derived from git and harness state, and prints one context line: the route observed in shadow mode, the route to follow when `harness jev` is on and Jev is confident enough, or that the main agent decides. `scripts/observe_commands.py` (the `command_observer` plugin, PreToolUse for Bash and `exec_command`) keeps a checksum count of commands in the active run and notifies `phase_checkpoint.py tool-repeat` on the third identical command, which no longer asks Jev or labels anything; it stores no command text and always exits 0. `scripts/retrieval-reminder.sh` (the `jev_search` plugin, switch `retrieval_reminder`, PreToolUse for Grep and Glob, Claude Code only) acts on the first Grep or Glob of a session inside a registered target: when the active run has no `scripts/jg.sh` retrieval record it adds one line of context naming the exact wrapper command, and every later Grep or Glob in that session is silent. It is silent without `HARNESS_JEV_CHECKPOINTS=1`, for targets carrying `.harness-no-upload`, and outside registered targets; it stores only a checksum of the session id under `retrieval-reminders/` in the target database, never blocks, and always exits 0. It lives outside `scripts/hooks/` because the default denylist reserves that directory for human edits. The Jev effort, next-step and handoff checks run as the `jev_effort`, `jev_failure` and `jev_handoff` plugins, each under its own switch. `scripts/install-hooks.sh` installs the one dispatcher entry per event that runs all of them.
 
 
 ### Audit collection controls and Workflow
 
-The audit workbench at `http://127.0.0.1:18080/` provides persisted, independent Jev and Workflow collection switches. Install the additive collector with `scripts/install-hooks.sh`, then start or restart the audit service. `/workflow` groups newly collected events by native session and task. See `services/harness-audit/README.md` for lifecycle coverage, metadata commands, API contracts, and limitations.
+The audit workbench at `http://127.0.0.1:18080/` provides persisted, independent Jev and Workflow collection switches. Collection is the `audit` plugin of the [hook dispatcher](#hook-dispatcher) (switch `hooks.workflow_audit`); install the dispatcher with `scripts/install-hooks.sh`, then start or restart the audit service. `/workflow` groups newly collected events by native session and task. See `services/harness-audit/README.md` for lifecycle coverage, metadata commands, API contracts, and limitations.
 
 - `HARNESS_AUDIT_SETTINGS`: shared local JSON switches (default `~/.config/harness/config.json`); use the same path for the service and collectors.
 - `HARNESS_AUDIT_OUTBOX`: durable SQLite delivery queue (default harness `.harness-db/audit-outbox.sqlite`); queued records retry while the service runs and are dropped when their collection category is disabled.
@@ -834,7 +894,7 @@ Session metadata also displays the full working-directory path (`cwd`). The nati
 
 ## Audited todo enforcement
 
-Install or update native hooks with `scripts/install-hooks.sh` on each machine, then restart existing native sessions to load them. The additive `scripts/workflow_gate.py` hook requires a structured plan, reconfirmation or revision for every prompt, and one active todo before covered local execution. Reads need no todo: Read, Grep, and Glob, plus shell commands that only read (`ls`, `cat`, `grep`, `git status`/`log`/`diff`, `find` without `-delete`/`-exec`, `sed -n`, ...), alone or joined with `&&`, `;`, or pipes, as long as nothing is redirected to a file and nothing is substituted with `$(...)`. Harness bookkeeping (`workflow`, `plan`, `build`, `review start|done`, `status`, `root`, `step`, `brief`, `jev status`; this checkout or a git worktree of it; `--session-id` only for this session) and the `scripts/verify.sh` and `scripts/review.sh` sensors also need none, so the checks completion depends on can always run. Inside an agent (`CLAUDECODE=1` or `CODEX_SANDBOX`), `harness workflow gate` without a session ID fails closed; a human at a terminal has no plan to check. `scripts/workflow_todos.py` keeps policy state in the local Workflow database even when audit collection is disabled. Collection settings control visibility and storage of emitted events, not this policy. The Workflow database and the audit outbox run in SQLite WAL mode, private like their side files, and parallel agents' hooks queue for each other: a writer waits up to 3 seconds for the Workflow database and 0.25 seconds for the outbox, so a hook settles well inside its 10-second host timeout. An event the outbox cannot take prints `AUDIT EVENT NOT QUEUED` and is dropped, and once the policy has allowed a call, a failure to record it prints `WORKFLOW COLLECTION UNAVAILABLE`; either way the call proceeds. A failure to read or save the policy state itself still denies the call. `todo plan`, `update`, `confirm`, and `exempt` print one summary line; `todo show` prints the full list. A prompt made only of runtime notices (a background task's `<task-notification>`, with or without system reminders) carries no new words from the person, so it keeps the current prompt, its confirmed plan and its role plan; anything else opens a new prompt. Denials name the next runnable command: `todo confirm` to keep the current plan, a `todo plan --items` example, `todo exempt` for read-only answers, the open todo ids to activate, and the one-step main-only `dispatch create --plan /dev/stdin` form.
+Install the hook dispatcher with `scripts/install-hooks.sh` on each machine; sessions started before it was installed need a restart. The todo gate, `scripts/workflow_gate.py` run as the `todo_gate` plugin (switch `hooks.workflow_gate`), requires a structured plan, reconfirmation or revision for every prompt, and one active todo before covered local execution. Reads need no todo: Read, Grep, and Glob, plus shell commands that only read (`ls`, `cat`, `grep`, `git status`/`log`/`diff`, `find` without `-delete`/`-exec`, `sed -n`, ...), alone or joined with `&&`, `;`, or pipes, as long as nothing is redirected to a file and nothing is substituted with `$(...)`. Harness bookkeeping (`workflow`, `plan`, `build`, `review start|done`, `status`, `root`, `step`, `brief`, `jev status`; this checkout or a git worktree of it; `--session-id` only for this session) and the `scripts/verify.sh` and `scripts/review.sh` sensors also need none, so the checks completion depends on can always run. Inside an agent (`CLAUDECODE=1` or `CODEX_SANDBOX`), `harness workflow gate` without a session ID fails closed; a human at a terminal has no plan to check. `scripts/workflow_todos.py` keeps policy state in the local Workflow database even when audit collection is disabled. Collection settings control visibility and storage of emitted events, not this policy. The Workflow database and the audit outbox run in SQLite WAL mode, private like their side files, and parallel agents' hooks queue for each other: a writer waits up to 3 seconds for the Workflow database and 0.25 seconds for the outbox, so the gate settles well inside its 10-second plugin budget. An event the outbox cannot take prints `AUDIT EVENT NOT QUEUED` and is dropped, and once the policy has allowed a call, a failure to record it prints `WORKFLOW COLLECTION UNAVAILABLE`; either way the call proceeds. A failure to read or save the policy state itself still denies the call. `todo plan`, `update`, `confirm`, and `exempt` print one summary line; `todo show` prints the full list. A prompt made only of runtime notices (a background task's `<task-notification>`, with or without system reminders) carries no new words from the person, so it keeps the current prompt, its confirmed plan and its role plan; anything else opens a new prompt. Denials name the next runnable command: `todo confirm` to keep the current plan, a `todo plan --items` example, `todo exempt` for read-only answers, the open todo ids to activate, and the one-step main-only `dispatch create --plan /dev/stdin` form.
 
 ```sh
 scripts/harness workflow task --name "Repair session navigation" --description "Fix navigation and verify the served dashboard"
@@ -862,9 +922,9 @@ Read-only questions may use `adb devices`, `adb devices -l`, `adb mdns services`
 
 The task card displays criteria, status, evidence, and revision history. Select a todo to filter its timeline, including correlated tools and checks. Historical tasks have no fabricated todo list.
 
-Cursor CLI can import the installed todo hooks from `~/.claude/settings.json`. The todo gate accepts Cursor's `beforeSubmitPrompt`, `preToolUse`, and `stop` events and returns Cursor JSON responses. It uses `conversation_id` (falling back to a payload `session_id`), never the per-turn `generation_id` or an inherited shell session. Tool `working_directory` is respected for relative bookkeeping commands. Missing plans still deny writes with a message naming the conversation's `--session-id`; use that ID on `harness workflow todo` commands. Reads remain available, every prompt requires reconfirmation, and Stop never completes a task or requires policy storage. Existing imported hooks point directly at the script, so updating this checkout needs no global settings changes. This compatibility covers the todo gate, not installation of a complete native Cursor hook suite. See the [Cursor hook schemas](https://cursor.com/docs/hooks) and [third-party imports](https://cursor.com/docs/reference/third-party-hooks).
+Cursor keeps its own entry point: point its hooks at `scripts/workflow_gate.py` directly, since the dispatcher entries `scripts/install-hooks.sh` writes to `~/.claude/settings.json` do not answer Cursor's events. The todo gate accepts Cursor's `beforeSubmitPrompt`, `preToolUse`, and `stop` events and returns Cursor JSON responses. It uses `conversation_id` (falling back to a payload `session_id`), never the per-turn `generation_id` or an inherited shell session. Tool `working_directory` is respected for relative bookkeeping commands. Missing plans still deny writes with a message naming the conversation's `--session-id`; use that ID on `harness workflow todo` commands. Reads remain available, every prompt requires reconfirmation, and Stop never completes a task or requires policy storage. Existing imported hooks point directly at the script, so updating this checkout needs no global settings changes. This compatibility covers the todo gate, not installation of a complete native Cursor hook suite. See the [Cursor hook schemas](https://cursor.com/docs/hooks) and [third-party imports](https://cursor.com/docs/reference/third-party-hooks).
 
-The gate uses UserPromptSubmit, PreToolUse and Stop hooks; policy errors return exit 2 with guidance. Telemetry outages do not bypass it. This enforces declared plans on covered native tools, not semantic completeness or a security sandbox: specialized tools outside native hook coverage, hook timeouts, and runtime configuration can bypass enforcement. Codex hosted WebSearch has no PreToolUse; a returned process handle is not tool completion. Stop always permits the conversational turn to end without accessing policy storage or changing task/todo state, so waiting for user input cannot cause repeated hook continuations. Existing phase/denylist gates and permissions remain authoritative. Review phase completion may precede deployment todos; explicit completed outcomes enforce the full task criteria. Ending a turn does not mark the task complete.
+The gate runs on UserPromptSubmit, PreToolUse and the post-tool events; policy errors return exit 2 with guidance, and a gate that fails or runs out of time under enforce denies the call. Telemetry outages do not bypass it. This enforces declared plans on covered native tools, not semantic completeness or a security sandbox: specialized tools outside native hook coverage, hook timeouts, and runtime configuration can bypass enforcement. Codex hosted WebSearch has no PreToolUse; a returned process handle is not tool completion. Stop always permits the conversational turn to end without accessing policy storage or changing task/todo state, so waiting for user input cannot cause repeated hook continuations. Existing phase/denylist gates and permissions remain authoritative. Review phase completion may precede deployment todos; explicit completed outcomes enforce the full task criteria. Ending a turn does not mark the task complete.
 
 
 ## Session focus (data layer)
@@ -899,11 +959,14 @@ scripts/harness config update --section telemetry --values '{"enabled":true}'
   `insufficient_information` results (0 to 2, default 2) may block a tool call per prompt and
   active todo before the main agent decides; `0` never blocks.
 - `workflow.todo_gate`: `enforce` or `audit`; see [Gate modes and waivers](#gate-modes-and-waivers).
-- `hooks.*`: choose each installed harness hook group from Workbench → **Harness hooks**.
-  Saving applies the selection to Claude Code and Codex settings; restart agent sessions to load it.
-  To keep only audit recording, leave `workflow_audit` on and turn the other groups off. Keep
+- `hooks.*`: one switch per [hook dispatcher](#hook-dispatcher) plugin, set from Workbench → **Harness hooks**:
+  `session_startup`, `workflow_audit`, `workflow_gate`, `command_observer`, `failure_tracking`,
+  `worktree_cleanup`, `session_log_cleanup`, `retrieval_reminder`, `phase_guard`, `jev_effort`,
+  `jev_failure`, `jev_handoff`. Saving changes only config.json; the dispatcher reads it on every
+  event, so a switch applies on the next event without reinstalling hooks or restarting sessions.
+  To keep only audit recording, leave `workflow_audit` on and turn the other switches off. Keep
   `telemetry.workflow` enabled in Audit collection for those events to be stored in the dashboard.
-  Missing preferences default to the existing all-enabled installation.
+  A switch missing from the file counts as on.
 - `typesafe.read_only_commands`, `typesafe.read_only_tools`: extra read-only shell command
   prefixes and tool names (or `__suffixes`) that count as evidence reads and skip the decision
   checkpoint; see [Jev decision checkpoints](jev-checkpoints.md#two-context-requests-then-the-agent-decides).

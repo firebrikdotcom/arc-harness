@@ -175,20 +175,23 @@ done
 [ "$(count "$HARNESS_DB_ROOT/routes")" -eq 0 ] || fail "route wrote to the shared database"
 export HARNESS_JEV_CHECKPOINTS=0
 
-# 12. The installer registers auto-init on SessionStart for startup, resume, and clear.
+# 12. The installer registers the dispatcher on SessionStart (it runs auto-init
+# for startup, resume, and clear) and drops the old auto-init entry. Every
+# machine path points into the temp tree.
 CLAUDE="$TMP_ROOT/claude-settings.json"
 CODEX="$TMP_ROOT/codex-hooks.json"
-scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" > /dev/null
+printf '{"hooks":{"SessionStart":[{"matcher":"startup|resume|clear","hooks":[{"type":"command","command":"sh %s/scripts/hooks/auto-init.sh"}]}]}}\n' "$ROOT" > "$CLAUDE"
+ISOLATED="env -u HARNESS_ROOT HARNESS_RUNTIME_ACTIVE=1 HOME=$TMP_ROOT/home XDG_CONFIG_HOME=$TMP_ROOT/xdg HARNESS_HOME=$TMP_ROOT/harness-home HARNESS_CONFIG_HOME=$TMP_ROOT/xdg/harness"
+$ISOLATED scripts/install-hooks.sh --claude "$CLAUDE" --codex "$CODEX" --root-file "$TMP_ROOT/installed-root" > /dev/null
 python3 - "$CLAUDE" "$CODEX" <<'PY' || fail "installer entries are wrong"
 import json, sys
 for path in sys.argv[1:]:
     data = json.load(open(path))
-    groups = [g for g in data["hooks"]["SessionStart"] if any("auto-init.sh" in h["command"] for h in g["hooks"])]
-    assert len(groups) == 1, groups
-    assert groups[0]["matcher"] == "startup|resume|clear", groups[0]
-    assert not any("session-route.sh" in h["command"] for g in data["hooks"]["SessionStart"] for h in g["hooks"])
+    groups = data["hooks"]["SessionStart"]
+    assert len(groups) == 1 and "hook_dispatch.py" in groups[0]["hooks"][0]["command"], groups
+    assert not any(m in h["command"] for m in ("auto-init.sh", "session-route.sh") for g in groups for h in g["hooks"]), groups
 PY
 
-python3 tests/test_hook_preferences.py || fail "hook preference configuration and installation failed"
+$ISOLATED python3 tests/test_hook_preferences.py || fail "hook preference configuration and installation failed"
 
 printf '%s\n' 'PASS: session start registers the project, bootstraps once per fingerprint, and keeps per-target harness state'

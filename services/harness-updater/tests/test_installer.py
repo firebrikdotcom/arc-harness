@@ -36,10 +36,11 @@ class Installer(unittest.TestCase):
             self.assertEqual(local.read_text(),'preserve this');self.assertEqual((db/'history').read_text(),'preserve existing state')
             hooks=json.loads((codex/'hooks.json').read_text())['hooks']
             self.assertEqual(hooks['OtherEvent'][0]['hooks'][0]['command'],'echo unrelated')
-            # The session-log slimmer is a published hook now, so the release manages it.
-            self.assertTrue(hooks['SessionEnd'][0]['hooks'][0]['command'].endswith('harness-runtime exec scripts/slim_session_logs.py --spawn'))
+            # The old slimmer entry is replaced by the release-managed dispatcher, which runs it as a plugin.
+            self.assertEqual(len([hook for group in hooks['SessionEnd'] for hook in group['hooks']]),1)
+            self.assertTrue(hooks['SessionEnd'][0]['hooks'][0]['command'].endswith('harness-runtime exec scripts/hook_dispatch.py --agent codex'))
             commands=[hook['command'] for groups in hooks.values() for group in groups for hook in group.get('hooks',[])]
-            self.assertTrue(any('harness-runtime exec scripts/workflow_gate.py' in command for command in commands))
+            self.assertFalse(any('slim_session_logs.py' in command or 'workflow_gate.py' in command for command in commands))
             cli=home/'.local/bin/harness'
             result=subprocess.run([str(cli),'--help'],env=environment,check=True,capture_output=True,text=True)
             self.assertIn('Usage: harness',result.stdout)

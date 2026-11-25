@@ -1,15 +1,12 @@
 #!/usr/bin/env sh
-# Register the harness hooks in the user's Claude Code settings and Codex
-# hooks file: automatic target initialisation plus the shadow Jev route at
-# SessionStart, a detached sweep that removes base64 images from idle session
-# logs at SessionStart and SessionEnd, a detached cleanup of merged, idle, clean
-# worktrees at SessionStart and after merge-like shell commands, the repeated-command observer at
-# PreToolUse, and (Claude Code only, which has Grep and Glob tools) the
-# retrieval reminder. Idempotent:
-# existing harness entries are replaced, other hooks are preserved, and each
-# file is backed up before it is rewritten. It also denies Claude Code starting
-# Amp orbs directly (`amp -ox`): orbs start only through the gated dispatcher.
-#
+# Register the harness hook dispatcher in the user's Claude Code settings and
+# Codex hooks file: one entry per event (Claude Code 7, Codex 6) running
+# scripts/hook_dispatch.py, which reads the hooks.* switches in the shared
+# config on every event and runs the enabled plugins. Switches therefore apply
+# on the next event and never need a reinstall. Idempotent: earlier harness
+# entries are replaced, other hooks are preserved, and each file is backed up
+# before it is rewritten. It also denies Claude Code starting Amp orbs
+# directly (`amp -ox`): orbs start only through the gated dispatcher.
 #
 #   scripts/install-hooks.sh [--claude PATH] [--codex PATH] [--root-file PATH] [--uninstall] [--dry-run]
 #
@@ -50,68 +47,33 @@ import time
 from pathlib import Path
 
 root, mode, dry_run, *targets = sys.argv[1:]
-sys.path.insert(0, str(Path(root) / "scripts"))
-import harness_config
 
 dry_run = dry_run == "1"
-enabled = (harness_config.DEFAULTS["hooks"] if mode == "uninstall" else harness_config.load()["hooks"])
-SESSION = str(Path(root) / "scripts/hooks/auto-init.sh")
-OBSERVE = str(Path(root) / "scripts/observe_commands.py")
-SESSION_BIND = str(Path(root) / "scripts/session_hook.py")
-REMIND = str(Path(root) / "scripts/retrieval-reminder.sh")
-WORKFLOW = str(Path(root) / "scripts/workflow_audit.py")
-TODO_GATE = str(Path(root) / "scripts/workflow_gate.py")
-FAILURES = str(Path(root) / "scripts/failure_budget.py")
-SLIM = str(Path(root) / "scripts/slim_session_logs.py")
-CLEANUP = str(Path(root) / "scripts/worktree_cleanup.py")
+# One dispatcher entry per event: it reads the hooks.* switches on every event,
+# so changing a switch needs no reinstall and the installer ignores them.
+DISPATCH = str(Path(root) / "scripts/hook_dispatch.py")
 MARKERS = ("scripts/hooks/auto-init.sh", "scripts/hooks/session-route.sh", "scripts/hooks/jev-observe.sh",
            "scripts/retrieval-reminder.sh", "scripts/workflow_audit.py", "scripts/workflow_gate.py",
            "scripts/session_hook.py", "scripts/observe_commands.py", "scripts/failure_budget.py",
-           "scripts/slim_session_logs.py", "scripts/worktree_cleanup.py")
-# The repeated-failure stop reads each shell call's outcome.
-FAILURE_HOOK = {"matcher": "Bash|shell|exec_command", "hooks": [{"type": "command", "command": f'python3 "{FAILURES}"', "timeout": 30}]}
-# A detached sweep replaces base64 images in idle session logs with a short note.
-SLIM_HOOK = {"hooks": [{"type": "command", "command": f'python3 "{SLIM}" --spawn', "timeout": 5}]}
-# A detached cleanup removes merged, idle, clean worktrees at session start and after a merge.
-CLEANUP_HOOK = {"hooks": [{"type": "command", "command": f'python3 "{CLEANUP}" --hook', "timeout": 5}]}
-CLEANUP_AFTER_MERGE = {"matcher": "Bash|shell|exec_command", **CLEANUP_HOOK}
-SHARED = {
-    "SessionStart": ([{"matcher": "startup|resume|clear", "hooks": [{"type": "command", "command": f'python3 "{SESSION_BIND}" "{SESSION}"', "timeout": 30}]}] if enabled["session_startup"] else []) + ([SLIM_HOOK] if enabled["session_log_cleanup"] else []) + ([CLEANUP_HOOK] if enabled["worktree_cleanup"] else []),
-    "SessionEnd": [SLIM_HOOK] if enabled["session_log_cleanup"] else [],
-    "PreToolUse": ([{"matcher": "Bash", "hooks": [{"type": "command", "command": f'python3 "{OBSERVE}"', "timeout": 15}]}] if enabled["command_observer"] else []),
-    "PostToolUse": ([FAILURE_HOOK] if enabled["failure_tracking"] else []) + ([CLEANUP_AFTER_MERGE] if enabled["worktree_cleanup"] else []),
-}
-# Codex has no Grep or Glob tool, so the retrieval reminder goes to Claude Code only;
-# Claude Code reports failed calls on their own event.
-CLAUDE_ONLY = {
-    "PreToolUse": ([{"matcher": "Grep|Glob", "hooks": [{"type": "command", "command": f'"{REMIND}"', "timeout": 10}]}] if enabled["retrieval_reminder"] else []),
-    "PostToolUseFailure": [FAILURE_HOOK] if enabled["failure_tracking"] else [],
-}
+           "scripts/slim_session_logs.py", "scripts/worktree_cleanup.py", "scripts/hook_dispatch.py")
+TIMEOUTS = {"SessionStart": 30, "SessionEnd": 5, "UserPromptSubmit": 20, "PreToolUse": 45,
+            "PostToolUse": 40, "PostToolUseFailure": 40, "Stop": 10}
+TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 
 
 def entries_for(index: int) -> dict:
-    extra = CLAUDE_ONLY if index == 0 else {}
-    entries = {event: SHARED.get(event, []) + extra.get(event, []) for event in {**SHARED, **extra}}
     # Use native lifecycle events; Stop is a turn boundary, not a session end.
+    # Claude Code reports failed calls on their own event; Codex does not.
     events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
     if index == 0:
         events.append("PostToolUseFailure")
     agent = "claude-code" if index == 0 else "codex"
+    entries = {}
     for event in events:
-        gated = enabled["workflow_gate"] and event in ("UserPromptSubmit", "PreToolUse", "Stop", "PostToolUse", "PostToolUseFailure")
-        # The gate already collects its events. Installing a second collector
-        # would duplicate prompts and tool activity.
-        if gated:
-            prefix = "" if enabled["workflow_audit"] else "env HARNESS_AUDIT_ENABLED=0 "
-            entry = {"hooks": [{"type": "command", "command": f'{prefix}python3 "{TODO_GATE}" {agent}', "timeout": 10}]}
-            if event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-                entry["matcher"] = ".*"
-            entries.setdefault(event, []).append(entry)
-        elif enabled["workflow_audit"]:
-            entry = {"hooks": [{"type": "command", "command": f'python3 "{WORKFLOW}" hook --agent {agent}', "timeout": 3 if event == "SessionEnd" else 10}]}
-            if event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-                entry["matcher"] = ".*"
-            entries.setdefault(event, []).append(entry)
+        entry = {"hooks": [{"type": "command", "command": f'python3 "{DISPATCH}" --agent {agent}', "timeout": TIMEOUTS[event]}]}
+        if event in TOOL_EVENTS:
+            entry = {"matcher": ".*", **entry}
+        entries[event] = [entry]
     return entries
 
 
@@ -158,8 +120,15 @@ for index, target in enumerate(targets):
     if not isinstance(hooks, dict):
         print(f"FAIL: {path} has a non-object 'hooks' key; not touching it.", file=sys.stderr)
         sys.exit(1)
-    for event, entries in entries_for(index).items():
-        groups = [group for group in hooks.get(event, []) if not is_ours(group)]
+    wanted = entries_for(index) if mode == "install" else {}
+    # Every event is swept, so entries an older installer wrote on an event the
+    # dispatcher does not use are removed too.
+    for event in sorted(set(hooks) | set(wanted)):
+        existing = hooks.get(event, [])
+        if not isinstance(existing, list):
+            continue
+        groups = [group for group in existing if not is_ours(group)]
+        entries = wanted.get(event, [])
         if mode == "install":
             groups.extend(entries)
         if groups:
