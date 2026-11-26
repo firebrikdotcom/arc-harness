@@ -265,12 +265,15 @@ function mount(root,data,opts={}){
 
   /* A press that moves less than 5px is a click on whatever is under it; anything more pans the board. */
   const pointers=new Map();let drag=null,pinch=null;
+  // Panning never selects text: .ab-panning turns selection off board-wide, and a selection the press began on the board is dropped.
+  function panOn(){vp.classList.add("panning");root.classList.add("ab-panning");try{const s=getSelection();if(s&&!s.isCollapsed&&vp.contains(s.anchorNode))s.removeAllRanges()}catch{}}
+  function panOff(){vp.classList.remove("panning");root.classList.remove("ab-panning")}
   vp.addEventListener("pointerdown",e=>{
     if(e.pointerType==="mouse"&&e.button!==0)return;
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     stopAnim();
     if(pointers.size===1)drag={x:e.clientX,y:e.clientY,vx:view.x,vy:view.y,moved:false,target:e.target};
-    else if(pointers.size===2){const [p,q]=[...pointers.values()];pinch={d:Math.hypot(p.x-q.x,p.y-q.y)||1,k:view.k};if(drag)drag.moved=true}
+    else if(pointers.size===2){const [p,q]=[...pointers.values()];pinch={d:Math.hypot(p.x-q.x,p.y-q.y)||1,k:view.k};if(drag)drag.moved=true;panOn()}
   });
   vp.addEventListener("pointermove",e=>{
     if(!pointers.has(e.pointerId))return;
@@ -279,7 +282,7 @@ function mount(root,data,opts={}){
     if(pinch&&pointers.size===2){const [p,q]=[...pointers.values()],d=Math.hypot(p.x-q.x,p.y-q.y);zoomAt(pinch.k*d/pinch.d,(p.x+q.x)/2-r.left,(p.y+q.y)/2-r.top);return}
     if(!drag)return;
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-    if(!drag.moved&&Math.hypot(dx,dy)>5){drag.moved=true;vp.classList.add("panning");try{vp.setPointerCapture(e.pointerId)}catch{}}
+    if(!drag.moved&&Math.hypot(dx,dy)>5){drag.moved=true;panOn();try{vp.setPointerCapture(e.pointerId)}catch{}}
     if(drag.moved){view.x=drag.vx+dx;view.y=drag.vy+dy;apply()}
   });
   function endPointer(e){
@@ -291,7 +294,7 @@ function mount(root,data,opts={}){
         const card=drag.target.closest(".ab-card"),lab=drag.target.closest(".ab-elabel");
         if(card)select(card.dataset.id);else if(lab)selectEdge(lab.dataset.edge);else clearSelection();
       }
-      drag=null;vp.classList.remove("panning");
+      drag=null;panOff();
     }else if(pointers.size===1){const [p]=[...pointers.values()];drag={x:p.x,y:p.y,vx:view.x,vy:view.y,moved:true,target:vp}}
   }
   vp.addEventListener("pointerup",endPointer);vp.addEventListener("pointercancel",endPointer);
@@ -990,4 +993,15 @@ function normalise(d){
 }
 
 window.ArchitectureBoard={mount};
+
+/* Standalone (board export): a page that sets window.BOARD before this script is drawn from it alone; no fetch, no overlay, no agents. */
+if(window.BOARD&&typeof window.BOARD==="object"){
+  const go=()=>{
+    let el=document.querySelector("[data-ab-standalone]");
+    if(!el){el=document.createElement("div");el.setAttribute("data-ab-standalone","");document.body.appendChild(el)}
+    el.classList.add("ab-alone");
+    window.ArchitectureBoard.api=mount(el,window.BOARD,{target:"export:"+(window.BOARD.title||"")});
+  };
+  if(document.body)go();else document.addEventListener("DOMContentLoaded",go,{once:true});
+}
 })();

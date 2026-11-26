@@ -96,7 +96,7 @@ usage() {
   info "  tasks check|projects|lists|todos|get|seed|login|refresh|comment|complete|run ..."
   info "                       Task managers (Basecamp first): read items, seed a bounded packet, delegated runs."
   info "  behavior validate --project PATH  Validate opted-in behavioral definitions."
-  info "  board check|map|status|list|show|state|overlay|import --target ID|PATH"
+  info "  board check|map|status|list|show|state|overlay|import|export --target ID|PATH"
   info "                       Architecture board in the harness DB; session start maps it in the background."
   info "  jev on|off|status    The persisted delegation switch: off compares Jev with the agent's"
   info "                       baseline (shadow); on follows Jev where the harness has a lever."

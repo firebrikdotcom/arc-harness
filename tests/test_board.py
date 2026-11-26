@@ -239,6 +239,71 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(board.check(self.target)["action"], "refresh")
         self.assertEqual(self.run_cli("remove", "--target", "nope").returncode, 1)
 
+    def test_export_writes_one_standalone_html_file(self):
+        board.do_import(self.target, self.write(SMALL_BOARD))
+        out = Path(self.tmp.name) / "share" / "demo.html"
+        out.parent.mkdir()
+        out.write_text("old copy")  # overwriting is fine
+        db_before = sorted(str(p) for p in self.db.rglob("*"))
+        done = self.run_cli("export", "--target", self.target_id, "--out", str(out))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["demo.html"])
+        self.assertEqual(sorted(str(p) for p in self.db.rglob("*")), db_before)
+        self.assertEqual(self.project_state(), "")
+        html = out.read_text()
+        data = html.index("<script>window.BOARD=")
+        renderer = html.index("window.ArchitectureBoard={mount}")
+        self.assertLess(data, renderer)
+        self.assertIn((ROOT / "tools" / "architecture-board" / "board.css").read_text(), html)
+        self.assertIn("<div data-ab-standalone></div>", html)
+        self.assertNotIn("data-board-root", html)
+        self.assertNotIn("board-page.js", html)
+        self.assertIn('http-equiv="Content-Security-Policy"', html)
+        self.assertIn("default-src 'none'", html)
+        self.assertNotRegex(html, r"<(script|link)[^>]*\s(src|href)=")
+        self.assertNotRegex(html, r"@import|@font-face|url\(\s*['\"]?(https?:)?//")
+        stored = json.loads(self.run_cli("show", "--target", self.target_id).stdout)
+        payload = html[data + len("<script>window.BOARD="):html.index(";</script>", data)]
+        self.assertEqual(json.loads(payload), stored)
+
+    def test_export_neutralises_script_breaking_text(self):
+        hostile = dict(SMALL_BOARD, title="</script><script>alert(1)</script><!--    </style>")
+        bd = board.board_dir(self.target)
+        bd.mkdir(parents=True, exist_ok=True)
+        (bd / "board.json").write_text(json.dumps(hostile))
+        out = Path(self.tmp.name) / "hostile.html"
+        self.assertEqual(self.run_cli("export", "--target", self.target_id, "--out", str(out)).returncode, 0)
+        html = out.read_text()
+        start = html.index("<script>window.BOARD=") + len("<script>window.BOARD=")
+        payload = html[start:html.index(";</script>", start)]
+        for bad in ("</", "<!--", " ", " ", "<script"):
+            self.assertNotIn(bad, payload)
+        self.assertEqual(json.loads(payload)["title"], hostile["title"])
+        self.assertEqual(html.lower().count("</script>"), 2)
+        self.assertNotIn("<script>alert", html)
+
+    def test_export_refuses_without_a_board_or_out_or_inside_the_db(self):
+        out = Path(self.tmp.name) / "demo.html"
+        missing = self.run_cli("export", "--target", self.target_id, "--out", str(out))
+        self.assertEqual(missing.returncode, 3)
+        self.assertIn("no stored board", missing.stderr)
+        self.assertFalse(out.exists())
+        board.do_import(self.target, self.write(SMALL_BOARD))
+        no_out = self.run_cli("export", "--target", self.target_id)
+        self.assertNotEqual(no_out.returncode, 0)
+        self.assertIn("--out is required", no_out.stderr)
+        db_before = sorted(str(p) for p in self.db.rglob("*"))
+        for inside in (self.db / "copy.html", board.board_dir(self.target) / "board.html", self.db):
+            refused = self.run_cli("export", "--target", self.target_id, "--out", str(inside))
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("inside the harness DB", refused.stderr)
+        self.assertEqual(sorted(str(p) for p in self.db.rglob("*")), db_before)
+        sneaky = Path(self.tmp.name) / "db-link"
+        sneaky.symlink_to(self.db)
+        self.assertIn("inside the harness DB", self.run_cli("export", "--target", self.target_id, "--out", str(sneaky / "x.html")).stderr)
+        self.assertFalse((self.db / "x.html").exists())
+        self.assertFalse(out.exists())
+
     def test_fixture_is_a_valid_board(self):
         clean, errors, _ = board.validate(json.loads(FIXTURE.read_text()), str(self.project))
         self.assertEqual(errors, [])

@@ -1,6 +1,6 @@
 # Architecture board in the dashboard: design
 
-Status: built 19 October 2026 (`scripts/board.py`, `tools/architecture-board/`, the `SessionStart` trigger in `scripts/hooks/auto-init.sh`, and the dashboard's Architecture pages). `board export` is not built yet. Operating notes: [setup.md](setup.md#architecture-boards).
+Status: built 19 October 2026 (`scripts/board.py`, `tools/architecture-board/`, the `SessionStart` trigger in `scripts/hooks/auto-init.sh`, and the dashboard's Architecture pages). `board export` was added 19 November 2026. Operating notes: [setup.md](setup.md#architecture-boards).
 
 Goal: for any software project you work on, the harness dashboard shows a whiteboard of that project's components. The board has fixed cards in labelled frames, typed connection lines, pan and zoom, and a details panel listing responsibilities, connections, source files and tests. The harness makes and refreshes the board by itself, in the background, and **never adds or changes anything in the project's repository**. The reference look and behaviour is the board built by hand for Firebrik Terminal (`docs/architecture-explorer.html` in that app's repository; its data is the fixture `tools/architecture-board/fixtures/firebrik-terminal.board.json`).
 
@@ -156,7 +156,7 @@ A skill runs only when an agent decides to load it, and this must happen every t
 | `harness board import --board FILE` | Installs a hand-made board after the same validation (`tools/architecture-board/import-explorer.mjs` converts an explorer page). | Yes |
 | `harness board list --json`, `show`, `state --json`, `overlay --json` | What the dashboard reads: the Architecture page rows, the board, the page status, and the live highlights. | Yes |
 | `harness board remove`, `restore`; `list --removed --json` | Hides a project from the Architecture list and stops checking and mapping it, keeping its stored board; `restore` undoes it. The Architecture page (`/projects`) calls these through its **Remove** and **Restore** buttons. | Yes |
-| `harness board export --out PATH` | *Not built yet.* Writes a standalone HTML copy (renderer and data inlined) to a path **you** choose, for sharing. It is never run automatically. | Yes |
+| `harness board export --target ID\|PATH --out PATH` | Writes a standalone HTML copy of the stored board (renderer, styles and data inlined) to the path **you** choose, for sharing. It never picks a path, refuses a path inside the harness DB, and exits 3 when the project has no board. The copy loads nothing remote: its CSP allows only the inline script and style. It is never run automatically. | Yes |
 
 ---
 
@@ -217,7 +217,7 @@ What changes:
 6. **Live highlights** (git status, run scope, refreshing).
 7. **`board export`.**
 
-Steps 1 to 6 are built. Step 7 (`board export`) can come later without changing the others.
+All seven steps are built. Export a board with `harness board export --target ID --out board.html`.
 
 ---
 

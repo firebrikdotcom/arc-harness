@@ -56,6 +56,12 @@
 .ab-main{position:relative;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 380px}
 .ab-vp{position:relative;overflow:hidden;touch-action:none;cursor:grab;background-color:var(--bg);background-image:radial-gradient(var(--dot) 1.2px,transparent 1.3px);outline:none}
 .ab-vp.panning{cursor:grabbing}
+/* A drag on the board pans, never selects; the ticker, sheet and notes on it stay selectable, and nothing selects mid-pan. */
+.ab-vp{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.ab-ticker,.ab-sheet,.ab-rest,.ab-empty{-webkit-user-select:text;user-select:text}
+.ab.ab-panning,.ab.ab-panning *{-webkit-user-select:none!important;user-select:none!important}
+/* Standalone export: the board fills the window. */
+.ab.ab-alone{position:fixed;inset:0;height:auto}
 .ab-world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
 .ab-edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
 .ab-frame{position:absolute;border:1.5px solid color-mix(in srgb,var(--c) 55%,transparent);background:color-mix(in srgb,var(--c) 7%,transparent);border-radius:18px}

@@ -14,6 +14,7 @@ and `overlay`. The overlay also carries the error heat that harness-signals writ
   harness board remove  --target ID          (hide from the dashboard and stop mapping; the board is kept)
   harness board restore --target ID
   harness board show    --target ID          (board.json; exit 3 when not mapped)
+  harness board export  --target ID|PATH --out PATH   (standalone HTML copy for sharing; exit 3 when not mapped)
   harness board state   --target ID --json
   harness board overlay --target ID --json
   harness board session --target PATH --session-id ID   (create or reuse the session's focus link; prints key and url)
@@ -546,6 +547,50 @@ def do_import(target, path):
     print(f"imported {len(clean['nodes'])} cards into {bd}; {len(warnings)} warnings")
 
 
+# The standalone copy: no remote origin, no fetch, only the inline script and style below.
+EXPORT_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+
+
+def inline_json(value):
+    """JSON that cannot end or break the inline <script> it sits in."""
+    text = json.dumps(value, ensure_ascii=True, separators=(",", ":"))  # ensure_ascii escapes U+2028 and U+2029
+    return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def export_html(board):
+    css = (ASSETS / "board.css").read_text()
+    js = (ASSETS / "board.js").read_text()
+    if re.search(r"</style", css, re.I) or re.search(r"</script|<!--", js, re.I):
+        raise SystemExit("export refused: the renderer files contain text that would end their inline tags")
+    title = re.sub(r"[&<>\"']", lambda m: {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[m.group()],
+                   str(board.get("title") or "Project"))
+    return (f'<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+            f'<meta http-equiv="Content-Security-Policy" content="{EXPORT_CSP}">\n'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f'<title>{title} · architecture board</title>\n<style>\nbody{{margin:0}}\n{css}\n</style>\n</head>\n<body>\n'
+            f'<div data-ab-standalone></div>\n'
+            f'<script>window.BOARD={inline_json(board)};</script>\n<script>\n{js}\n</script>\n</body>\n</html>\n')
+
+
+def do_export(target, out):
+    """Write a standalone HTML copy of the stored board to the path the person chose; nothing else is written."""
+    board = load_json(board_dir(target) / "board.json")
+    if not board:
+        print(f"export refused: {target['TARGET_ID']} has no stored board; map or import it first", file=sys.stderr)
+        return 3
+    path = Path(os.path.realpath(out))
+    db = Path(os.path.realpath(DB_ROOT))
+    if path == db or db in path.parents:
+        raise SystemExit(f"export refused: --out {out} is inside the harness DB ({db}); choose a path outside it")
+    if path.is_dir():
+        raise SystemExit(f"export refused: --out {out} is a directory; name the HTML file to write")
+    if not path.parent.is_dir():
+        raise SystemExit(f"export refused: the directory for --out {out} does not exist")
+    path.write_text(export_html(board))
+    print(f"exported {len(board.get('nodes') or [])} cards to {path}")
+    return 0
+
+
 
 # ---------- worktrees, runs and sessions ----------
 
@@ -969,7 +1014,7 @@ def state_view(target, max_age=20):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db-root")
-    ap.add_argument("command", choices=["check", "map", "import", "status", "list", "show", "state", "overlay", "remove", "restore", "session", "focus"])
+    ap.add_argument("command", choices=["check", "map", "import", "status", "list", "show", "state", "overlay", "remove", "restore", "session", "focus", "export"])
     ap.add_argument("--target")
     ap.add_argument("--spawn", action="store_true")
     ap.add_argument("--full", action="store_true")
@@ -979,6 +1024,7 @@ def main(argv=None):
     ap.add_argument("--removed", action="store_true")
     ap.add_argument("--session-id")
     ap.add_argument("--session")
+    ap.add_argument("--out")
     argv = list(sys.argv[1:] if argv is None else argv)
     for i in range(len(argv) - 1):
         if argv[i] == "--session" and re.fullmatch(r"-[A-Za-z0-9_-]{31}", argv[i + 1]):
@@ -1026,6 +1072,10 @@ def main(argv=None):
     if a.command == "import":
         do_import(target, a.board)
         return 0
+    if a.command == "export":
+        if not a.out:
+            ap.error("--out is required: export writes only to a path you choose")
+        return do_export(target, a.out)
     if a.command == "show":
         board = load_json(board_dir(target) / "board.json")
         if not board:
