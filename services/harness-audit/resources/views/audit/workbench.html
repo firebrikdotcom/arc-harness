@@ -41,6 +41,7 @@
 <label class="audit-switch"><input type="checkbox" role="switch" id="hook-jev-effort"{% if hook_settings.jev_effort %} checked{% endif %}><span><strong>Jev effort</strong><small>Carries the Jev effort check: advice on reasoning effort for each new prompt.</small></span></label>
 <label class="audit-switch"><input type="checkbox" role="switch" id="hook-jev-failure"{% if hook_settings.jev_failure %} checked{% endif %}><span><strong>Jev failure</strong><small>Carries the Jev failure check: next-step advice after a failed command.</small></span></label>
 <label class="audit-switch"><input type="checkbox" role="switch" id="hook-jev-handoff"{% if hook_settings.jev_handoff %} checked{% endif %}><span><strong>Jev handoff</strong><small>Carries the Jev handoff check at the end of each turn; recorded only, never shown to the agent.</small></span></label>
+<label class="audit-switch"><input type="checkbox" role="switch" id="hook-jev-depth"{% if hook_settings.jev_depth %} checked{% endif %}><span><strong>Jev depth</strong><small>Carries the Jev depth check: light or full advice before scripts/verify.sh and harness dispatch. Off by default.</small></span></label>
 </div><div class="settings-actions"><button class="button" type="submit">Save and apply hook settings</button><span id="hook-status" role="status" aria-live="polite">Changes apply on the next hook event.</span></div></form>
 <noscript>Enable JavaScript to save hook settings.</noscript>
 </section>
@@ -48,7 +49,7 @@
 (() => {
  const form = document.getElementById('hook-settings');
  const status = document.getElementById('hook-status');
- const fields = ['session_startup','workflow_audit','workflow_gate','command_observer','failure_tracking','worktree_cleanup','session_log_cleanup','retrieval_reminder','phase_guard','jev_effort','jev_failure','jev_handoff'];
+ const fields = ['session_startup','workflow_audit','workflow_gate','command_observer','failure_tracking','worktree_cleanup','session_log_cleanup','retrieval_reminder','phase_guard','jev_effort','jev_failure','jev_handoff','jev_depth'];
  form.addEventListener('submit', async event => {
   event.preventDefault(); const button = form.querySelector('button'); button.disabled = true; status.textContent = 'Saving…';
   try {

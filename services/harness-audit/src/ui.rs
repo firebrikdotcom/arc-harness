@@ -3381,6 +3381,9 @@ mod tests {
         assert!(html.contains("Harness hooks"));
         assert!(html.contains("Save and apply hook settings"));
         assert!(html.contains("/api/hooks/settings"));
+        // The depth switch starts off and is sent on save, so saving keeps it.
+        assert!(html.contains("id=\"hook-jev-depth\"><span>"));
+        assert!(html.contains("'jev_handoff','jev_depth'];"));
         assert!(html.contains("/public/styles.css"));
         assert!(html.contains("<script src=\"/public/workbench.js\"></script>"));
         assert!(html.contains("data-rail-toggle"));

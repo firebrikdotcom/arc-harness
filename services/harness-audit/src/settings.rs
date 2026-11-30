@@ -35,6 +35,9 @@ pub struct HookSettings {
     pub jev_failure: bool,
     #[serde(default = "default_true")]
     pub jev_handoff: bool,
+    // The one switch that starts off: a config without it reads as off.
+    #[serde(default)]
+    pub jev_depth: bool,
 }
 
 fn default_true() -> bool {
@@ -56,6 +59,7 @@ impl Default for HookSettings {
             jev_effort: true,
             jev_failure: true,
             jev_handoff: true,
+            jev_depth: false,
         }
     }
 }
@@ -363,6 +367,7 @@ mod tests {
         assert!(saved.workflow_audit);
         assert!(!saved.workflow_gate);
         assert!(saved.jev_effort && saved.jev_failure && saved.jev_handoff);
+        assert!(!saved.jev_depth);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -375,16 +380,18 @@ mod tests {
         let settings = HookSettings {
             jev_effort: false,
             jev_handoff: false,
+            jev_depth: true,
             retrieval_reminder: false,
             ..HookSettings::default()
         };
         save_hooks_to(&path, settings).unwrap();
         let saved = load_hooks_from(&path).unwrap();
         assert_eq!(saved, settings);
-        assert!(saved.jev_failure);
+        assert!(saved.jev_failure && saved.jev_depth);
         let document: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(document["hooks"]["jev_effort"], false);
+        assert_eq!(document["hooks"]["jev_depth"], true);
         // Saving never runs the installer, so no agent settings appear.
         assert!(!claude.exists());
         fs::remove_dir_all(dir).unwrap();

@@ -2,7 +2,7 @@
 
 A name whose module is absent is not installed yet and is skipped. Order per
 event follows from this list: PreToolUse phase_guard, todo_gate,
-command_observer, jev_search, audit; Post* todo_gate, failure_tracking (pause
+command_observer, jev_search, jev_depth, audit; Post* todo_gate, failure_tracking (pause
 notice) before jev_failure (next step); audit last so it sees every deny.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ ORDER = [
     "todo_gate",
     "command_observer",
     "jev_search",
+    "jev_depth",
     "session_startup",
     "session_log_cleanup",
     "worktree_cleanup",

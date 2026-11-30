@@ -28,6 +28,7 @@ pub fn origin_label(origin: Option<&str>) -> &'static str {
         Some("verify_followup") => "Verify follow-up",
         Some("review_grading") => "Review grading",
         Some("handoff_check") => "Handoff (shadow)",
+        Some("verification_depth") => "Verification depth",
         _ => "Legacy / unknown",
     }
 }

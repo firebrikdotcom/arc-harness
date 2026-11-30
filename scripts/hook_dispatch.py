@@ -89,8 +89,8 @@ def enabled(plugin, config: dict) -> bool:
     if switch is None:
         return True
     hooks = config.get("hooks") if isinstance(config.get("hooks"), dict) else {}
-    # A switch newer than this machine's config.json starts on.
-    return hooks.get(switch, True) is not False
+    # A switch newer than this machine's config.json starts at the plugin's DEFAULT (on unless it says off).
+    return hooks.get(switch, getattr(plugin, "DEFAULT", True)) is not False
 
 
 def selected(plugin, ctx) -> bool:

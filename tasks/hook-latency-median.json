@@ -1,0 +1,9 @@
+{
+  "goal": "Make the hook latency test check the median of five calls, so one slow call under parallel load does not fail the suite.",
+  "deliverables": ["tests/test_hook_plugins.py"],
+  "constraints": ["Keep the same 3-second limit; still record the max."],
+  "non_goals": [{"description": "No change to hook or plugin code.", "paths": ["scripts/"]}],
+  "acceptance": [
+    {"id": "plugins", "criterion": "Hook plugin tests pass", "command": ["python3", "tests/test_hook_plugins.py"]}
+  ]
+}

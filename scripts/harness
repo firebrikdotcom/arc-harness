@@ -925,6 +925,12 @@ require_gate_record() {
     info "Run $_cmd first; it writes the record."
     exit "$EXIT_PHASE"
   fi
+  # verify.sh --light writes verify-light.state only; this guards a record that claims the light scope anyway.
+  if [ "$(record_get "$_file" SCOPE)" = "light" ]; then
+    info "FAIL: a light verify does not satisfy $1 done."
+    info "Run $_cmd without --light."
+    exit "$EXIT_PHASE"
+  fi
 
   if [ -n "$(state_get SESSION_KEY)" ] && [ "$(record_get "$_file" RUN_ID)" != "$(state_get RUN_ID)" ]; then
     info "FAIL: cannot mark $1 done: the last $_kind record belongs to another run."

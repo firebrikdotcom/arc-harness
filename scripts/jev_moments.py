@@ -46,6 +46,19 @@ EFFORT_CRITERIA = {
                     "in progress. This wins over referring back.",
     "direct": "None of those: a single ask, a short question, or a follow-up to the task in progress.",
 }
+# DEPTH is the advice for a verify whose depth differs from Jev's; DEPTH_CRITERIA is what Jev
+# chooses between, tied to the facts verification_depth sends, as EFFORT_CRITERIA is.
+DEPTH = {
+    "light": "In-loop checks can use scripts/verify.sh --light; build done still needs a full run.",
+    "full": "Run scripts/verify.sh without --light before relying on it.",
+}
+DEPTH_CRITERIA = {
+    "full": "Any of: no open plan steps remain, more than 8 non-documentation files changed, the last verify failed, "
+            "no matching tests while non-documentation files changed, run phase is review, or two or more workers "
+            "with write access. This wins.",
+    "light": "None of those: open steps remain, 8 or fewer non-documentation files changed, at least one matching test.",
+}
+EFFORT_RANK = ("low", "medium", "high", "xhigh", "max", "ultra")
 SEARCH = {
     "retrieval": "Run one semantic retrieval (jg) first; the question is behavioral or the code is unfamiliar.",
     "targeted_search": "Search directly; the symbol, string or file to look for is already known.",
@@ -174,6 +187,88 @@ def prompt_effort(project: Path, session_id: str, prompt) -> str | None:
                  goal="Choose how much effort the new request needs", facts=facts, choices=EFFORT_CRITERIA,
                  scope=scope_of(context), origin="prompt_routing", version=3)
     return f"Jev effort for this prompt: {action}. {EFFORT[action]}" if action else None
+
+
+def run_phase(project: Path, session_id: str) -> str:
+    """The active phase of the session's run, read from the harness database; unknown when there is none."""
+    import run_paths
+    root = Path(__file__).resolve().parent.parent
+    if Path(project).resolve() == root:
+        db_root = Path(os.environ.get("HARNESS_DB_ROOT") or root / ".harness-db")
+    else:
+        # db-root only: asking must never register a target.
+        try:
+            done = subprocess.run([str(root / "scripts/harness-target.sh"), "db-root", str(project)],
+                                  capture_output=True, text=True, timeout=2, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        if done.returncode or not done.stdout.strip():
+            return "unknown"
+        db_root = Path(done.stdout.strip())
+    try:
+        current = run_paths.current_file(db_root, session_id)
+        run_id = current.read_text(encoding="utf-8").split("\n", 1)[0].strip() if current.is_file() else ""
+        state = (db_root / "runs" / run_id / "state").read_text(encoding="utf-8") if run_id else ""
+    except (OSError, ValueError):
+        return "unknown"
+    for phase in ("plan", "build", "review"):
+        if f"PHASE_{phase.upper()}=active" in state.splitlines():
+            return phase
+    return "unknown"
+
+
+def depth_facts(project: Path, session_id: str, kind: str, workers: dict | None = None,
+                context: dict | None = None) -> list[str]:
+    """Counts and labels about the change and the run; no path, command or file name leaves."""
+    import verify_light
+    context = load_context(session_id) if context is None else context
+    session = session_facts(context)
+    facts = ["Command: " + kind, "Run phase: " + run_phase(project, session_id)]
+    paths = verify_light.changed(Path(project))
+    if paths is not None:
+        patterns = verify_light.docs_patterns(Path(project))
+        facts += [f"Changed files since base: {len(paths)}",
+                  f"Changed non-documentation files: {sum(not verify_light.is_doc(path, patterns) for path in paths)}"]
+        tests = verify_light.harness_tests(Path(project))
+        if tests:
+            facts.append(f"Harness tests matching changed files: {len(verify_light.select(Path(project), paths))} of {len(tests)}")
+    facts += [session[3], session[2]]
+    if kind == "dispatch" and workers:
+        facts += [f"Workers in plan: {workers.get('workers', 0)}", f"Workers with write access: {workers.get('edit', 0)}"]
+    return known(facts)
+
+
+def cheapest_profile(config: dict) -> str | None:
+    """The lowest-effort eligible dispatch profile as 'id (model, effort)'; ties keep config order."""
+    dispatch = config.get("dispatch") if isinstance(config.get("dispatch"), dict) else {}
+    if dispatch.get("enabled") is not True:
+        return None
+    amp = config.get("amp") if isinstance(config.get("amp"), dict) else {}
+    profiles = dispatch.get("profiles") if isinstance(dispatch.get("profiles"), dict) else {}
+    eligible = [(EFFORT_RANK.index(profile["effort"]), index, name, profile)
+                for index, (name, profile) in enumerate(profiles.items())
+                if isinstance(profile, dict) and profile.get("effort") in EFFORT_RANK
+                and (profile.get("provider") != "amp" or amp.get("enabled") is True)]
+    if not eligible:
+        return None
+    _, _, name, profile = min(eligible, key=lambda item: item[:2])
+    return f"{name} ({profile.get('model')}, {profile['effort']})"
+
+
+def verification_depth(project: Path, session_id: str, kind: str, light: bool = False,
+                       workers: dict | None = None) -> str | None:
+    """A context line when Jev's depth for a verify or dispatch differs from what the command does; else None."""
+    context = load_context(session_id)
+    action = ask(project=project, session_id=session_id, family="reasoning_allocation",
+                 goal="Choose how much verification this step needs", facts=depth_facts(project, session_id, kind, workers, context),
+                 choices=DEPTH_CRITERIA, scope=scope_of(context, moment=kind), origin="verification_depth")
+    if kind == "verify" and action and (action == "light") != light:
+        return f"Jev depth: {action}. {DEPTH[action]}"
+    if kind == "dispatch" and action == "light":
+        import harness_config
+        profile = cheapest_profile(harness_config.load())
+        return f"Jev depth: light. Cheapest eligible profile: {profile}." if profile else None
+    return None
 
 
 def search_strategy(project: Path, session_id: str | None) -> str | None:

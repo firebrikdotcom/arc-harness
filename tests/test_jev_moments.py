@@ -192,6 +192,57 @@ class Moments(unittest.TestCase):
                 workflow_gate.advise_prompt({'session_id': 'session', 'cwd': str(self.root), 'prompt': 'x'})
         self.assertEqual(out.getvalue(), 'Jev effort for this prompt: direct. ' + jev_moments.EFFORT['direct'] + '\n')
 
+    def test_verification_depth_shares_counts_not_paths_and_speaks_only_on_a_difference(self):
+        project = self.root / 'repo'
+        (project / 'tests').mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(project)], check=True)
+        (project / 'tests/charge.sh').write_text('true\n')
+        (project / 'charge.php').write_text('<?php\n')
+        (project / 'NOTES.md').write_text('notes\n')
+        self.answer = ('light', 0.9)
+        self.assertEqual(jev_moments.verification_depth(project, 'session', 'verify'),
+                         'Jev depth: light. ' + jev_moments.DEPTH['light'])
+        facts = self.sent[-1]['context']['facts']
+        self.assertEqual(self.origin(), ('verification_depth', 'reasoning_allocation'))
+        self.assertEqual(self.sent[-1]['questions']['recommendation']['criteria'], jev_moments.DEPTH_CRITERIA)
+        for fact in ('Command: verify', 'Changed files since base: 3', 'Changed non-documentation files: 2',
+                     'Harness tests matching changed files: 1 of 1', 'Plan steps: 2 open, 0 completed, 0 blocked'):
+            self.assertIn(fact, facts)
+        # No run and no recorded verify: those facts are dropped, not sent as unknown.
+        self.assertFalse([fact for fact in facts if fact.endswith(': unknown')], facts)
+        sent = json.dumps(self.sent)
+        for private in (str(project), 'charge', 'NOTES', 'tests/'):
+            self.assertNotIn(private, sent)
+        # The command already runs at Jev's depth, or Jev is unsure: silent.
+        self.assertIsNone(jev_moments.verification_depth(project, 'session', 'verify', light=True))
+        self.answer = ('full', 0.5)
+        self.assertIsNone(jev_moments.verification_depth(project, 'session', 'verify', light=True))
+        # Another change makes a new decision state; an unchanged one reuses the earlier receipt.
+        (project / 'other.php').write_text('<?php\n')
+        self.answer = ('full', 0.9)
+        self.assertEqual(jev_moments.verification_depth(project, 'session', 'verify', light=True),
+                         'Jev depth: full. ' + jev_moments.DEPTH['full'])
+        self.assertIsNone(jev_moments.verification_depth(project, 'session', 'verify'))
+        jev_moments.verification_depth(project, 'session', 'dispatch', workers={'workers': 3, 'edit': 2})
+        self.assertIn('Workers with write access: 2', self.sent[-1]['context']['facts'])
+
+    def test_cheapest_profile_orders_by_effort_then_config_order_and_needs_amp_for_orbs(self):
+        profiles = {'deep': {'provider': 'claude', 'model': 'opus', 'effort': 'max'},
+                    'orb': {'provider': 'amp', 'model': 'amp', 'effort': 'low'},
+                    'first': {'provider': 'codex', 'model': 'gpt', 'effort': 'medium'},
+                    'second': {'provider': 'native', 'model': 'luna', 'effort': 'medium'}}
+        config = {'dispatch': {'enabled': True, 'profiles': profiles}, 'amp': {'enabled': False}}
+        self.assertEqual(jev_moments.cheapest_profile(config), 'first (gpt, medium)')
+        config['amp']['enabled'] = True
+        self.assertEqual(jev_moments.cheapest_profile(config), 'orb (amp, low)')
+        config['dispatch']['enabled'] = False
+        self.assertIsNone(jev_moments.cheapest_profile(config))
+        self.assertIsNone(jev_moments.cheapest_profile({}))
+        self.config['dispatch'] = {'enabled': True, 'profiles': {'deep': profiles['deep']}}
+        self.answer = ('light', 0.9)
+        self.assertEqual(jev_moments.verification_depth(self.root, 'session', 'dispatch'),
+                         'Jev depth: light. Cheapest eligible profile: deep (opus, max).')
+
     def test_cli_prints_nothing_when_jev_is_unavailable(self):
         out = io.StringIO()
         with patch.object(jev_moments, 'verify_failed', side_effect=RuntimeError('down')), patch.object(sys, 'stdout', out):

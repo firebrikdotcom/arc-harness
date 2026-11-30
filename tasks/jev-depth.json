@@ -1,0 +1,42 @@
+{
+  "goal": "Add an off-by-default jev_depth hook plugin that advises light or full verification and the cheapest dispatch profile, plus a verify.sh --light mode that never satisfies a gate.",
+  "deliverables": [
+    "scripts/hook_plugins/jev_depth.py",
+    "scripts/hook_plugins/__init__.py",
+    "scripts/hook_dispatch.py",
+    "scripts/harness_config.py",
+    "scripts/jev_moments.py",
+    "scripts/verify_light.py",
+    "scripts/verify.sh",
+    "scripts/harness",
+    "config.example.json",
+    "services/harness-audit/src/settings.rs",
+    "services/harness-audit/resources/views/audit/workbench.html",
+    "tests/test_hook_plugins.py",
+    "tests/test_hook_preferences.py",
+    "tests/test_jev_moments.py",
+    "tests/test_verify_light.py",
+    "tests/verify-light.sh",
+    "docs/jev-checkpoints.md",
+    "docs/setup.md",
+    "docs/architecture.md"
+  ],
+  "constraints": [
+    "With hooks.jev_depth off or absent, every hook event and verify.sh without --light behave exactly as before.",
+    "The plugin never denies and only adds a context line; facts sent to Jev hold no paths, commands or source.",
+    "A light verify writes records/verify-light.state only and cannot satisfy build done, review reuse or todo verify checks.",
+    "No new dependencies."
+  ],
+  "non_goals": [
+    {"description": "No review.sh change: it already reuses a passing verify.", "paths": ["scripts/review.sh"]},
+    {"description": "No change to dispatch selection code.", "paths": ["scripts/role_dispatch.py"]}
+  ],
+  "acceptance": [
+    {"id": "plugin", "criterion": "Switch off: silent; switch on: one context line for verify.sh and harness dispatch, never a deny", "command": ["python3", "tests/test_hook_plugins.py"]},
+    {"id": "preferences", "criterion": "jev_depth defaults to false and round-trips through config", "command": ["python3", "tests/test_hook_preferences.py"]},
+    {"id": "moments", "criterion": "Depth facts carry no paths; low confidence is silent; cheapest profile ordering", "command": ["python3", "tests/test_jev_moments.py"]},
+    {"id": "matching", "criterion": "Changed files map to matching harness tests", "command": ["python3", "tests/test_verify_light.py"]},
+    {"id": "light-run", "criterion": "verify.sh --light runs only matching tests, writes a light record and build done refuses it", "command": ["sh", "tests/verify-light.sh"]},
+    {"id": "workbench", "criterion": "Workbench settings keep the jev_depth switch on save"}
+  ]
+}

@@ -21,14 +21,18 @@ REQUIRED_CHECKS="${HARNESS_REQUIRED_CHECKS:-}"
 REQUIRED_CHECKS_SOURCE="environment"
 # Each check, and each harness test file, gets this many seconds.
 VERIFY_TIMEOUT="${HARNESS_VERIFY_TIMEOUT:-1800}"
+# --light: an in-loop check (scripts/verify_light.py) that never satisfies a gate.
+LIGHT=0
 
 usage() {
-  info "Usage: scripts/verify.sh [--project PATH]"
+  info "Usage: scripts/verify.sh [--project PATH] [--light]"
   info ""
   info "Runs verification sensors in PATH. Defaults to the current directory."
   info "When every change since the upstream base is documentation (see"
   info ".harness-docs-paths), only format and lint run; HARNESS_VERIFY_SCOPE=full"
   info "forces every check."
+  info "--light runs format, lint and typecheck plus only the harness tests that"
+  info "match the changed files, and writes verify-light.state: never a gate record."
 }
 
 info() {
@@ -55,6 +59,10 @@ while [ "$#" -gt 0 ]; do
       fi
       PROJECT_ROOT="$2"
       shift 2
+      ;;
+    --light)
+      LIGHT=1
+      shift
       ;;
     --help|-h)
       usage
@@ -439,6 +447,15 @@ syntax_check_shell_files() {
     sh -c '[ "$#" -eq 0 ] || exec sh -n "$@"' _
 }
 
+# The harness test files to run: every tests/*.sh, or a light verify's matching ones.
+harness_test_files() {
+  if [ "$LIGHT" = 1 ]; then
+    cat "$VERIFY_TMP/light-tests"
+  else
+    printf '%s\n' tests/*.sh
+  fi
+}
+
 # Run this harness's own regression tests when verifying the harness itself.
 run_harness_tests() {
   test_config=$(mktemp -d "${TMPDIR:-/tmp}/harness-test-config.XXXXXX") || return 1
@@ -456,17 +473,21 @@ run_harness_tests() {
   # HARNESS_RUNTIME_ACTIVE=1 keeps a fixture's harness calls in its own database: with a
   # runtime override on this checkout, the CLI would otherwise re-enter the machine runtime.
   # shellcheck disable=SC2016
-  printf '%s\n' tests/*.sh | (unset HARNESS_REQUIRED_CHECKS
+  harness_test_files | (unset HARNESS_REQUIRED_CHECKS
     xargs -P "$jobs" -I{} sh -c 'log="$1/$(basename "$2").log"
       "$3/with-timeout.sh" "$4" "$2" HARNESS_VERIFY_TIMEOUT env HARNESS_CONFIG_HOME="$5" HARNESS_JEV_CHECKPOINTS=0 HARNESS_JEV_DELEGATION=off HARNESS_BOARD=0 HARNESS_RUNTIME_ACTIVE=1 \
         HARNESS_SESSION_ID="" CODEX_THREAD_ID="" CLAUDE_SESSION_ID="" CLAUDE_CODE_SESSION_ID="" CLAUDECODE="" CODEX_SANDBOX="" sh "$2" >"$log" 2>&1 </dev/null
       printf "%s\n" "$?" >"$log.status"' _ "$test_logs" {} "$SCRIPT_DIR" "$VERIFY_TIMEOUT" "$test_config")
-  for test_file in tests/*.sh; do
+  old_ifs=$IFS
+  IFS='
+'
+  for test_file in $(harness_test_files); do
     log="$test_logs/$(basename "$test_file").log"
     info "--> $test_file"
     cat "$log" 2>/dev/null
     [ "$(cat "$log.status" 2>/dev/null)" = "0" ] || status=1
   done
+  IFS=$old_ifs
   rm -rf "$test_config" "$test_logs"
   return "$status"
 }
@@ -475,6 +496,7 @@ run_harness_tests() {
 # checks run and labels that prediction from the real exit code afterwards.
 # Enabled only by HARNESS_JEV_CHECKPOINTS=1; it never changes the exit code.
 jev_checkpoint() {
+  [ "$LIGHT" = 1 ] && return 0
   [ "${HARNESS_JEV_CHECKPOINTS:-0}" = "1" ] || return 0
   has_cmd python3 || return 0
   [ -f "$SCRIPT_DIR/phase_checkpoint.py" ] || return 0
@@ -496,10 +518,15 @@ write_run_record() {
   git_dirty=$(git -C "$PROJECT_ROOT" status --porcelain 2>/dev/null | grep -c . || true)
   tree_hash=$(sh "$SCRIPT_DIR/tree-hash.sh" "$PROJECT_ROOT")
   record="$records_dir/verify.state"
+  record_kind=verify
+  if [ "$LIGHT" = 1 ]; then
+    record="$records_dir/verify-light.state"
+    record_kind=verify-light
+  fi
   current_file=$(sh "$SCRIPT_DIR/run-paths.sh" current "$HARNESS_DB_ROOT")
   run_id=$(head -n 1 "$current_file" 2>/dev/null || :)
   {
-    printf 'RECORD_KIND=verify\n'
+    printf 'RECORD_KIND=%s\n' "$record_kind"
     printf 'RUN_ID=%s\n' "$run_id"
     printf 'RECORD_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'RECORD_EPOCH=%s\n' "$(date +%s)"
@@ -512,11 +539,14 @@ write_run_record() {
     printf 'FAILURES=%s\n' "$failures"
     printf 'SCOPE=%s\n' "$SCOPE"
     printf 'PASSED_CHECKS=%s\n' "$passed_checks"
+    if [ "$LIGHT" = 1 ]; then
+      printf 'MATCHED_TESTS=%s\n' "$(tr '\n' ' ' < "$VERIFY_TMP/light-tests" | sed 's/ $//')"
+    fi
     printf 'EXIT=%s\n' "$exit_code"
   } > "$record.tmp.$$"
   mv "$record.tmp.$$" "$record"
   info "Run record: $record"
-  if has_cmd python3; then
+  if [ "$LIGHT" != 1 ] && has_cmd python3; then
     python3 "$SCRIPT_DIR/workflow_audit.py" check --kind verify --record "$record" >&2 || :
   fi
 }
@@ -731,6 +761,18 @@ verify_test() {
   fi
 }
 
+# A light verify's tests: only the matching harness tests; other test runners are skipped.
+verify_light_test() {
+  run_check_steps "harness:tests" run_harness_tests
+}
+
+skip_category_for_light() {
+  mark_skip "$1: light verify"
+  if is_required "$1"; then
+    info "REQUIRED: $1 not run by a light verify"
+  fi
+}
+
 verify_build() {
   if run_make_or_skip build; then
     return
@@ -783,10 +825,23 @@ else
   info "Required checks: none declared"
 fi
 
+if [ "$LIGHT" = 1 ]; then
+  if has_cmd python3 && python3 "$SCRIPT_DIR/verify_light.py" select --project "$PROJECT_ROOT" > "$VERIFY_TMP/light-tests" 2>/dev/null; then
+    SCOPE=light
+    SCOPE_REASON="$(grep -c . "$VERIFY_TMP/light-tests") matching harness test(s); not a gate record"
+    info "Scope: $SCOPE ($SCOPE_REASON)"
+  else
+    LIGHT=0
+    info "Light: no change set to match tests against; running a full verification."
+  fi
+fi
+
 jev_checkpoint verify-start
 
-detect_scope
-info "Scope: $SCOPE ($SCOPE_REASON)"
+if [ "$LIGHT" != 1 ]; then
+  detect_scope
+  info "Scope: $SCOPE ($SCOPE_REASON)"
+fi
 
 # Project-controlled discovery runs once, bounded, before the checks.
 load_make_targets
@@ -809,7 +864,15 @@ fi
 
 run_category format verify_format
 run_category lint verify_lint
-if [ "$SCOPE" = "docs-only" ]; then
+if [ "$LIGHT" = 1 ]; then
+  run_category typecheck verify_typecheck
+  if [ -x scripts/harness ] && [ -s "$VERIFY_TMP/light-tests" ]; then
+    run_category test verify_light_test
+  else
+    skip_category_for_light test
+  fi
+  skip_category_for_light build
+elif [ "$SCOPE" = "docs-only" ]; then
   skip_category_for_docs typecheck
   skip_category_for_docs test
   skip_category_for_docs build
@@ -837,7 +900,7 @@ info "Verification summary: ran=$ran skipped=$skipped failures=$failures"
 if [ "$failures" -ne 0 ]; then
   write_run_record 1
   jev_checkpoint verify-result --exit 1
-  if [ "${HARNESS_JEV_CHECKPOINTS:-0}" = "1" ] && has_cmd python3; then
+  if [ "$LIGHT" != 1 ] && [ "${HARNESS_JEV_CHECKPOINTS:-0}" = "1" ] && has_cmd python3; then
     python3 "$SCRIPT_DIR/jev_moments.py" verify-failed --project "$PROJECT_ROOT" --ran "$ran" --failures "$failures" 2>/dev/null \
       | while IFS= read -r _jev_line; do info "$_jev_line"; done || :
   fi

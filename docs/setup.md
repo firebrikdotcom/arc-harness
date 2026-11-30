@@ -189,6 +189,14 @@ To verify a separate target project directory:
 scripts/verify.sh --project /path/to/project
 ```
 
+For a quick check inside the edit loop:
+
+```sh
+scripts/verify.sh --light
+```
+
+A light run runs only the tests matched to the changed files and never counts as evidence for `build done`; the verification scope paragraphs under [Phase Guard Hook](#phase-guard-hook) describe it.
+
 To review a separate target project directory:
 
 ```sh
@@ -723,7 +731,7 @@ scripts/install-hooks.sh --dry-run
 scripts/install-hooks.sh --uninstall
 ```
 
-On every event the dispatcher reads `~/.config/harness/config.json` and runs, in the order of `ORDER` in `scripts/hook_plugins/__init__.py`, each plugin whose `hooks.*` switch is on and whose event, agent, tool and session-start source match. A switch therefore applies on the next event, with no reinstall and no session restart; the installer ignores the switches. A switch missing from the file counts as on, and an unreadable file falls back to the defaults, which turn everything on. Plugins are imported per event, so an updated checkout applies to running sessions too.
+On every event the dispatcher reads `~/.config/harness/config.json` and runs, in the order of `ORDER` in `scripts/hook_plugins/__init__.py`, each plugin whose `hooks.*` switch is on and whose event, agent, tool and session-start source match. A switch therefore applies on the next event, with no reinstall and no session restart; the installer ignores the switches. A switch missing from the file counts as on, except `jev_depth`, which counts as off; an unreadable file falls back to the defaults, which turn everything on but `jev_depth`. Plugins are imported per event, so an updated checkout applies to running sessions too.
 
 | Plugin | Switch (`hooks.*`) | Events | Tools | On failure |
 | --- | --- | --- | --- | --- |
@@ -731,6 +739,7 @@ On every event the dispatcher reads `~/.config/harness/config.json` and runs, in
 | `todo_gate` | `workflow_gate` | UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure | all | closed on UserPromptSubmit and PreToolUse while `workflow.todo_gate` is `enforce` or `.harness-enforce` marks the project; open otherwise |
 | `command_observer` | `command_observer` | PreToolUse | `Bash`, `exec_command` | open |
 | `jev_search` | `retrieval_reminder` | PreToolUse, Claude Code only | `Grep`, `Glob` | open |
+| `jev_depth` | `jev_depth` (off by default) | PreToolUse | shell tools | open |
 | `session_startup` | `session_startup` | SessionStart (startup, resume, clear) | | open |
 | `session_log_cleanup` | `session_log_cleanup` | SessionStart, SessionEnd | | open |
 | `worktree_cleanup` | `worktree_cleanup` | SessionStart, PostToolUse | shell tools | open |
@@ -740,7 +749,7 @@ On every event the dispatcher reads `~/.config/harness/config.json` and runs, in
 | `jev_handoff` | `jev_handoff` | Stop | | open |
 | `audit` | `workflow_audit` | all seven, also after a deny | all | open |
 
-Shell tools are `Bash`, `shell`, `exec_command`, `local_shell` and `container.exec`. The three Jev switches are independent of `workflow_gate` and `failure_tracking`: turning the todo gate or the repeated-failure stop off no longer turns off the effort or next-step advice, and each Jev plugin still asks only when Jev checkpoints are enabled ([Jev decision checkpoints](jev-checkpoints.md)).
+Shell tools are `Bash`, `shell`, `exec_command`, `local_shell` and `container.exec`. `jev_depth` acts only on a shell command that runs `scripts/verify.sh`, or `harness dispatch` with no subcommand or with `create`, `run` or `execute` (`status`, `next` and the rest stay silent). It asks Jev whether the step needs a light or a full check and adds one context line when the answer differs from what the command does: `Jev depth: light. In-loop checks can use scripts/verify.sh --light; build done still needs a full run.` before a full verify, `Jev depth: full. Run scripts/verify.sh without --light before relying on it.` before a light one, and, for dispatch, `Jev depth: light. Cheapest eligible profile: ID (MODEL, EFFORT).` when dispatch is enabled. An answer is reused for an unchanged state within `typesafe.decision_ttl_seconds`. It never denies, and it is silent for `scripts/review.sh`. The Jev switches are independent of `workflow_gate` and `failure_tracking`: turning the todo gate or the repeated-failure stop off no longer turns off the effort or next-step advice, and each Jev plugin still asks only when Jev checkpoints are enabled ([Jev decision checkpoints](jev-checkpoints.md)).
 
 Each plugin runs with its output captured (it reports only through its result), its exceptions caught, and its time capped at its own budget or the event's remaining time, whichever is shorter. A closed plugin that fails, times out, has no time left, or cannot be imported denies a PreToolUse or UserPromptSubmit event with `HARNESS BLOCK: <plugin> unavailable (<reason>)`. An open plugin that fails leaves `HARNESS HOOK: <plugin> skipped (<reason>)` on stderr and the event carries on. After the first deny, the remaining plugins are skipped except `audit`. An oversized or unreadable payload, or a dispatcher crash, exits 2 on PreToolUse and UserPromptSubmit when a closed plugin would have run, and 0 otherwise.
 
@@ -814,6 +823,8 @@ Projects can require verification categories by adding `.harness-required-checks
 Verification narrows itself for documentation-only work. It lists every file changed since the merge base with `@{upstream}` (falling back to `origin/HEAD`): committed, uncommitted, and untracked, with renames split into old and new paths. If every path matches the docs patterns, only format and lint run; typecheck, test, and build are skipped, required or not, and the run record carries `SCOPE=docs-only`. Any doubt runs the full set: no git, no base, no changed files, or a single non-doc path.
 
 The default docs patterns are `*.md`, `*.mdx`, and `*.markdown`, excluding `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` at any depth because tests often assert on agent instructions. A target can replace them with `.harness-docs-paths`: one `case` pattern per line, `!` to exclude, `#` for comments. List only paths no test reads; CI still runs the full suite.
+
+`scripts/verify.sh --light` (listed by `scripts/verify.sh --help`) is a faster check for the edit loop. It uses the same change set, falling back to `git status` when there is no base, and runs format, lint, typecheck and a present behaviour manifest's validation, plus only the harness tests that match the changed files by name. A `tests/*.sh` matches when its name equals a changed file's name or its parent directory's name (without extension or a `test_` prefix, underscores read as dashes), or starts with that name and a dash; a changed test always runs, and a changed `tests/test_*.py` runs every `tests/*.sh` that names it. Build and other test runners are skipped, and a required `test` or `build` category is reported as `REQUIRED: ... not run by a light verify` instead of failing. A light run does not ask the Jev follow-up after a failure. It is recorded separately, in `records/verify-light.state` with `SCOPE=light` and the matched tests, and never replaces `verify.state`; it never counts for `build done`, for review reuse of a passing verify, or for todo completion checks. When no change set is available (no git repository, or no `python3`), `--light` runs a normal full verification and writes the normal record.
 
 Detection order:
 
@@ -962,11 +973,11 @@ scripts/harness config update --section telemetry --values '{"enabled":true}'
 - `hooks.*`: one switch per [hook dispatcher](#hook-dispatcher) plugin, set from Workbench → **Harness hooks**:
   `session_startup`, `workflow_audit`, `workflow_gate`, `command_observer`, `failure_tracking`,
   `worktree_cleanup`, `session_log_cleanup`, `retrieval_reminder`, `phase_guard`, `jev_effort`,
-  `jev_failure`, `jev_handoff`. Saving changes only config.json; the dispatcher reads it on every
+  `jev_failure`, `jev_handoff`, `jev_depth`. Saving changes only config.json; the dispatcher reads it on every
   event, so a switch applies on the next event without reinstalling hooks or restarting sessions.
   To keep only audit recording, leave `workflow_audit` on and turn the other switches off. Keep
   `telemetry.workflow` enabled in Audit collection for those events to be stored in the dashboard.
-  A switch missing from the file counts as on.
+  A switch missing from the file counts as on, except `jev_depth`, which counts as off.
 - `typesafe.read_only_commands`, `typesafe.read_only_tools`: extra read-only shell command
   prefixes and tool names (or `__suffixes`) that count as evidence reads and skip the decision
   checkpoint; see [Jev decision checkpoints](jev-checkpoints.md#two-context-requests-then-the-agent-decides).

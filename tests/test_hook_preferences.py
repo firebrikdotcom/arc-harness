@@ -151,7 +151,9 @@ class HookSwitchTests(unittest.TestCase):
             defaults = config.load(file=path)["hooks"]
             for key in ("jev_effort", "jev_failure", "jev_handoff", "phase_guard"):
                 self.assertIs(defaults[key], True, key)
-            self.assertTrue(all(value for key, value in defaults.items() if not key.startswith("_doc")))
+            # jev_depth is the one switch that starts off.
+            self.assertIs(defaults["jev_depth"], False)
+            self.assertTrue(all(value for key, value in defaults.items() if not key.startswith("_doc") and key != "jev_depth"))
             self.assertIn("next event", defaults["_doc"])
             config.update("hooks", {"jev_effort": False, "workflow_gate": False}, file=path)
             saved = config.load(file=path)["hooks"]
@@ -160,6 +162,10 @@ class HookSwitchTests(unittest.TestCase):
             self.assertTrue(saved["jev_handoff"])
             with self.assertRaises(config.ConfigError):
                 config.update("hooks", {"jev_failure": "yes"}, file=path)
+            config.update("hooks", {"jev_depth": True}, file=path)
+            self.assertIs(config.load(file=path)["hooks"]["jev_depth"], True)
+            with self.assertRaises(config.ConfigError):
+                config.update("hooks", {"jev_depth": "on"}, file=path)
 
     def test_config_written_before_the_jev_switches_gains_them_and_the_new_doc(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -174,9 +180,20 @@ class HookSwitchTests(unittest.TestCase):
             self.assertTrue(hooks["jev_effort"] and hooks["jev_failure"] and hooks["jev_handoff"])
             self.assertEqual(hooks["_doc"], config.DEFAULTS["hooks"]["_doc"])
 
+    def test_config_written_before_jev_depth_reads_it_as_off(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "config.json"
+            config.update("hooks", {"workflow_audit": True}, file=path)
+            stored = json.loads(path.read_text())
+            stored["hooks"].pop("jev_depth")
+            path.write_text(json.dumps(stored))
+            self.assertIs(config.load(file=path)["hooks"]["jev_depth"], False)
+
     def test_example_config_lists_every_switch(self):
         example = json.loads((ROOT / "config.example.json").read_text())["hooks"]
         self.assertEqual({k for k in example if not k.startswith("_doc")}, set(SWITCHES))
+        self.assertIn("jev_depth", SWITCHES)
+        self.assertIs(example["jev_depth"], False)
 
 
 if __name__ == "__main__":
