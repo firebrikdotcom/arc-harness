@@ -105,5 +105,10 @@
     "_doc_url": "Sites host; its MCP endpoint is URL/mcp/sites.",
     "token_file": "~/.config/firebrik-sites/token",
     "_doc_token_file": "File holding a personal API token from Settings > API tokens; FIREBRIK_SITES_TOKEN overrides it."
+  },
+  "directives": {
+    "_doc": "Owner directives every Claude Code and Codex session reads: scripts/install-directives.py copies them into a marked block of ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md at each session start. Empty = off.",
+    "sources": [],
+    "_doc_sources": "Absolute or ~/ paths: a directory (its *.md files, sorted) or one .md file. Edit the files there, never the block. After emptying this, run scripts/install-directives.py once to remove the block."
   }
 }

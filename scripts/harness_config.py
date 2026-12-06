@@ -107,8 +107,13 @@ DEFAULTS = {
         "token_file": "~/.config/firebrik-sites/token",
         "_doc_token_file": "File holding a personal API token from Settings > API tokens; FIREBRIK_SITES_TOKEN overrides it.",
     },
+    "directives": {
+        "_doc": "Owner directives every Claude Code and Codex session reads: scripts/install-directives.py copies them into a marked block of ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md at each session start. Empty = off.",
+        "sources": [],
+        "_doc_sources": "Absolute or ~/ paths: a directory (its *.md files, sorted) or one .md file. Edit the files there, never the block. After emptying this, run scripts/install-directives.py once to remove the block.",
+    },
 }
-SECTIONS = ("typesafe", "dispatch", "telemetry", "hooks", "sites", "workflow", "amp")
+SECTIONS = ("typesafe", "dispatch", "telemetry", "hooks", "sites", "workflow", "amp", "directives")
 
 
 class ConfigError(ValueError):
@@ -150,7 +155,8 @@ def validate(value: dict[str, Any]) -> dict[str, Any]:
                            "context_request_limit", "read_only_commands", "read_only_tools"},
               "dispatch": {"enabled", "max_workers", "max_context_bytes", "timeout_seconds", "profiles"}, "telemetry": {"enabled", "jev", "workflow", "workflow_prompts", "workflow_context"},
               "hooks": {"session_startup", "workflow_audit", "workflow_gate", "command_observer", "failure_tracking", "worktree_cleanup", "session_log_cleanup", "retrieval_reminder", "phase_guard", "jev_effort", "jev_failure", "jev_handoff", "jev_depth"},
-              "sites": {"enabled", "url", "token_file"}, "workflow": {"todo_gate"}, "amp": {"enabled", "effort", "poll_seconds"}}
+              "sites": {"enabled", "url", "token_file"}, "workflow": {"todo_gate"}, "amp": {"enabled", "effort", "poll_seconds"},
+              "directives": {"sources"}}
     for section, keys in fields.items():
         part = value.get(section)
         if not isinstance(part, dict) or any(k not in keys and not k.startswith("_doc") for k in part):
@@ -195,6 +201,11 @@ def validate(value: dict[str, Any]) -> dict[str, Any]:
     token_file = sites.get("token_file")
     if not isinstance(token_file, str) or not token_file.strip() or len(token_file) > 500 or not token_file.startswith(("/", "~/")):
         raise ConfigError("sites.token_file must be an absolute or ~/ path to the token file, not the token")
+    sources = value["directives"].get("sources")
+    if not isinstance(sources, list) or len(sources) > 32 or any(
+            not isinstance(item, str) or not item.startswith(("/", "~/")) or len(item) > 500
+            or any(c in item for c in "\n\r\0") for item in sources):
+        raise ConfigError("directives.sources must be a list of at most 32 absolute or ~/ paths to directories or .md files")
     profiles = value["dispatch"].get("profiles")
     if not isinstance(profiles, dict) or not 1 <= len(profiles) <= 16:
         raise ConfigError("dispatch.profiles must contain 1 to 16 profiles")
@@ -236,7 +247,7 @@ def load(file: Path | None = None) -> dict[str, Any]:
             value["telemetry"].update(legacy_collection(stored))
             return validate(value)
         # Sections added after a file was written start from their defaults.
-        for section in ("sites", "workflow", "amp", "hooks"):
+        for section in ("sites", "workflow", "amp", "hooks", "directives"):
             if section not in stored:
                 stored[section] = copy.deepcopy(DEFAULTS[section])
         for section in SECTIONS:

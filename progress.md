@@ -1,3 +1,13 @@
+# Owner directives — 2026-12-06
+
+Branch `owner-directives` (not pushed). Owner directives live in the owner's vault, not here: `directives.sources` in `~/.config/harness/config.json` lists directories or `.md` files, `scripts/install-directives.py` writes them into a marked `harness-directives` block of `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (after the efficiency block), and the `directives` hook plugin reruns it at every SessionStart. Contract `tasks/owner-directives.json`; checks `sh tests/install-directives.sh`, `python3 tests/test_unified_config.py`, `scripts/verify.sh`. Docs: docs/setup.md "Owner directives".
+
+Decisions: no `hooks.*` switch (an unknown hooks key makes an older pinned release and the dashboard reject config.json; an unknown section is kept), so the section is the switch; empty sources make the plugin a no-op so tests or other installations never strip the owner's block (the installer removes it).
+
+Open: the managed runtime on this machine fails before any hook runs (`updater.json` names `~/.local/share/mise/shims/gh`, which no longer exists; `gh` is `/usr/bin/gh`). Until the owner fixes that and the branch is published to master (CI green), sessions get the block from the manual installer run, not the plugin.
+
+---
+
 # Repository consolidation — 2026-11-17
 
 Master executable code includes the older branch implementations; an independent branch/tree/patch audit found no missing executable code. Restored the historical `tasks/audit-projections.json` document. Pre-rewrite histories must not be merged or pushed because they contain intentionally removed personal history. A verified complete local Git bundle preserves all original refs and stashes at `~/.local/share/harness/git-backups/harness-template-20261117-consolidation.bundle`; retain the three stashes.

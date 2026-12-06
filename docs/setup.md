@@ -655,6 +655,36 @@ hour), and every helper is told to send no progress messages and report once. A 
 sets that table is skipped, and the file is restored when `codex features list` rejects the result
 (`HARNESS_CODEX_BIN` picks the Codex binary for that check). New Codex sessions load the settings.
 
+### Owner directives
+
+Directives are the owner's own rules for every session ("every screen follows the on-screen
+keyboard"). They live outside this repository, as Markdown files the owner edits (for example a
+vault folder such as `~/Documents/VAULT/agent-rules/directives/`), and `directives.sources` in
+`~/.config/harness/config.json` lists where they are: each entry is a directory (its `*.md` files,
+sorted by name, hidden files skipped) or one `.md` file, as an absolute or `~/` path.
+
+```sh
+harness config update --section directives --values '{"sources": ["~/Documents/VAULT/agent-rules/directives"]}'
+scripts/install-directives.py            # write the block now (it also runs at every session start)
+scripts/install-directives.py --remove   # take it out again
+scripts/install-directives.py --home /tmp/h --config /tmp/config.json
+```
+
+`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` each get one marked `harness-directives` block:
+every directive in order, each under a `Source:` line naming the file to edit. The block goes after
+the `harness-efficiency` block, else after the `global-harness` block, else at the end; nothing else
+in the guide changes, a linked guide is edited where it points, and a missing guide is skipped. A
+missing, unreadable, non-`.md` or oversized source (32 KB per file, 64 KB in all) fails with exit 2
+and writes neither guide. No sources, or no directive files, removes the block.
+
+The `directives` hook plugin runs the installer at every session start of Claude Code and Codex, so
+an edited directive reaches the next session with no manual step. When the block changed, the plugin
+also hands the new text to the starting session as context, since the agent may have read its guide
+before the hook ran. Its switch is the section itself rather than a `hooks.*` key, because a hooks
+key unknown to an older pinned release or to the dashboard makes them reject the whole config, while
+an unknown section is kept as written. With no sources the plugin does nothing (so a test or another
+installation never removes the owner's block); after emptying `sources`, run the installer once.
+
 Worktree cleanup is automatic: the `worktree_cleanup` plugin runs `scripts/worktree_cleanup.py`,
 which runs detached at session start and after a merge-like shell command (`git merge`, `rebase`,
 `pull`, `cherry-pick`, `am`). It removes a linked worktree only when it is unlocked, clean (no
@@ -741,6 +771,7 @@ On every event the dispatcher reads `~/.config/harness/config.json` and runs, in
 | `jev_search` | `retrieval_reminder` | PreToolUse, Claude Code only | `Grep`, `Glob` | open |
 | `jev_depth` | `jev_depth` (off by default) | PreToolUse | shell tools | open |
 | `session_startup` | `session_startup` | SessionStart (startup, resume, clear) | | open |
+| `directives` | none: on while `directives.sources` lists anything | SessionStart (every source) | | open |
 | `session_log_cleanup` | `session_log_cleanup` | SessionStart, SessionEnd | | open |
 | `worktree_cleanup` | `worktree_cleanup` | SessionStart, PostToolUse | shell tools | open |
 | `failure_tracking` | `failure_tracking` | PostToolUse, PostToolUseFailure | shell tools | open |
