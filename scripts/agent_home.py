@@ -5,7 +5,8 @@ The `agent_home` section of config.json says where they live:
 
   path           the folder that owns them (relative paths below start here)
   rules          link -> source file, e.g. "~/.claude/CLAUDE.md": "rules/CLAUDE.md"
-  skill_sources  folders whose child folders holding SKILL.md are skills; the first one wins a name
+  skill_sources  skill folders, or folders whose child folders holding SKILL.md are skills;
+                 the first one listed wins a name
   skill_targets  folders the agents read skills from; each skill gets a link there
 
 `status` lists what `link` would change; `link` creates and updates symlinks and removes
@@ -57,7 +58,9 @@ def plan(section: dict) -> list[Row]:
         if not source.is_dir():
             rows.append(Row("missing", source, source))
             continue
-        for child in sorted(source.iterdir()):
+        # A source holding SKILL.md itself is one skill; otherwise its child folders are.
+        children = [source] if (source / "SKILL.md").is_file() else sorted(source.iterdir())
+        for child in children:
             if not (child / "SKILL.md").is_file():
                 continue
             if child.name in skills:

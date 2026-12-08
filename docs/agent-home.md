@@ -22,7 +22,7 @@ To add or remove a skill folder, edit `skill_sources` and run `harness agent-hom
 
 - `path`: the folder that owns the rules and skills. Relative paths in `rules` and `skill_sources` start here. The default is `~/.config/harness/agent-home`.
 - `rules`: each link path and the file it points to.
-- `skill_sources`: folders whose child folders holding a `SKILL.md` are skills. When two sources have a skill with the same name, the first one listed wins; the other is reported as `shadowed`.
+- `skill_sources`: folders whose child folders holding a `SKILL.md` are skills, or a single skill folder (one that holds `SKILL.md` itself), to link only that skill. When two sources have a skill with the same name, the first one listed wins; the other is reported as `shadowed`.
 - `skill_targets`: the folders the agents load skills from. Every skill gets a link in each; a target that is itself a link to another target is handled once.
 
 ## What `link` changes, and what it never touches

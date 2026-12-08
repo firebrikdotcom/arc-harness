@@ -10,9 +10,9 @@ fail() { printf '%s\n' "FAIL: $*"; exit 1; }
 
 H="$TMP_ROOT/home"
 mkdir -p "$H/agent-home/rules" "$H/agent-home/skills/alpha" "$H/vault/skills/beta" "$H/vault/skills/alpha" \
-  "$H/vault/skills/notes" "$H/.claude/skills" "$H/.codex/skills" "$H/cfg"
+  "$H/vault/skills/notes" "$H/vault/one/gamma" "$H/.claude/skills" "$H/.codex/skills" "$H/cfg"
 : > "$H/agent-home/rules/CLAUDE.md"; : > "$H/agent-home/rules/AGENTS.md"
-: > "$H/agent-home/skills/alpha/SKILL.md"; : > "$H/vault/skills/beta/SKILL.md"; : > "$H/vault/skills/alpha/SKILL.md"
+: > "$H/agent-home/skills/alpha/SKILL.md"; : > "$H/vault/skills/beta/SKILL.md"; : > "$H/vault/skills/alpha/SKILL.md"; : > "$H/vault/one/gamma/SKILL.md"
 ln -s "$H/vault/skills/gone" "$H/.claude/skills/gone"        # broken link into a source: removed
 ln -s "$H/elsewhere/x" "$H/.claude/skills/foreign"           # broken link elsewhere: left alone
 ln -s "$H/vault/skills/alpha" "$H/.codex/skills/alpha"       # old location: updated
@@ -26,7 +26,7 @@ open(os.path.join(h, "cfg/config.json"), "w").write(json.dumps(value))' "$1"
 }
 write_config "{\"path\": \"$H/agent-home\",
  \"rules\": {\"$H/.claude/CLAUDE.md\": \"rules/CLAUDE.md\", \"$H/.codex/AGENTS.md\": \"rules/AGENTS.md\"},
- \"skill_sources\": [\"skills\", \"$H/vault/skills\"],
+ \"skill_sources\": [\"skills\", \"$H/vault/skills\", \"$H/vault/one/gamma\"],
  \"skill_targets\": [\"$H/.claude/skills\", \"$H/.codex/skills\", \"$H/.claude/skills\"]}"
 export HARNESS_CONFIG_HOME="$H/cfg"
 run() { "$ROOT/scripts/harness" agent-home "$@"; }
@@ -44,6 +44,7 @@ out=$(run link) && fail "link should fail while a conflict remains"
 [ -d "$H/.codex/skills/beta" ] && [ ! -L "$H/.codex/skills/beta" ] || fail "a real folder must be kept"
 [ ! -L "$H/.claude/skills/gone" ] || fail "broken link into a source should be removed"
 [ -L "$H/.claude/skills/foreign" ] || fail "unrelated broken link must stay"
+[ "$(readlink "$H/.codex/skills/gamma")" = "$H/vault/one/gamma" ] || fail "a single skill folder is a source"
 [ ! -e "$H/.claude/skills/notes" ] || fail "a folder without SKILL.md is not a skill"
 
 rm "$H/.codex/AGENTS.md"; rmdir "$H/.codex/skills/beta"
