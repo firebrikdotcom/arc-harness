@@ -15,7 +15,7 @@ class ValidationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve(strict=True)
         (self.root / "features").mkdir()
         (self.root / "guide.md").write_text("Guide")
         (self.root / "features/index.md").write_text("[Example](example.md)")
@@ -84,7 +84,7 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve(strict=True)
         (self.root / "proof.txt").write_text("observed")
         self.receipt = {"attempt": "a", "run": "r", "project": "/project", "tree": "abc", "definition": "def", "features": ["example"], "evidence_dir": str(self.root)}
         self.report = {"version": 1, **{k: v for k, v in self.receipt.items() if k != "evidence_dir"}, "outcome": "passed", "started_at": "2026-11-05T12:00:00Z", "ended_at": "2026-11-05T12:01:00Z", "source_build": "build", "runtime_build": "build", "platform": "test", "configuration": "isolated", "test_data": "fixture", "readiness": [{"description": "ready", "observed": "yes"}], "actions": [{"action": "type", "expected": "receipt", "observed": "receipt"}], "cleanup": [{"description": "fixture", "observed": "removed"}], "artifacts": ["proof.txt"], "reason": ""}

@@ -107,8 +107,19 @@ DEFAULTS = {
         "token_file": "~/.config/firebrik-sites/token",
         "_doc_token_file": "File holding a personal API token from Settings > API tokens; FIREBRIK_SITES_TOKEN overrides it.",
     },
+    "agent_home": {
+        "_doc": "Where the global agent rules and skills live; harness agent-home link creates the links from it (docs/agent-home.md).",
+        "path": "~/.config/harness/agent-home",
+        "_doc_path": "Folder that owns the rules and skills; relative paths in rules and skill_sources start here.",
+        "rules": {"~/.claude/CLAUDE.md": "rules/CLAUDE.md", "~/.codex/AGENTS.md": "rules/AGENTS.md"},
+        "_doc_rules": "Link path -> source file.",
+        "skill_sources": ["skills"],
+        "_doc_skill_sources": "Folders whose child folders holding SKILL.md are skills; the first source wins a name.",
+        "skill_targets": ["~/.claude/skills", "~/.codex/skills"],
+        "_doc_skill_targets": "Folders the agents load skills from; each skill gets a link in each.",
+    },
 }
-SECTIONS = ("typesafe", "dispatch", "telemetry", "hooks", "sites", "workflow", "amp")
+SECTIONS = ("typesafe", "dispatch", "telemetry", "hooks", "sites", "workflow", "amp", "agent_home")
 
 
 class ConfigError(ValueError):
@@ -150,11 +161,20 @@ def validate(value: dict[str, Any]) -> dict[str, Any]:
                            "context_request_limit", "read_only_commands", "read_only_tools"},
               "dispatch": {"enabled", "max_workers", "max_context_bytes", "timeout_seconds", "profiles"}, "telemetry": {"enabled", "jev", "workflow", "workflow_prompts", "workflow_context"},
               "hooks": {"session_startup", "workflow_audit", "workflow_gate", "command_observer", "failure_tracking", "worktree_cleanup", "session_log_cleanup", "retrieval_reminder", "phase_guard", "jev_effort", "jev_failure", "jev_handoff", "jev_depth"},
-              "sites": {"enabled", "url", "token_file"}, "workflow": {"todo_gate"}, "amp": {"enabled", "effort", "poll_seconds"}}
+              "sites": {"enabled", "url", "token_file"}, "workflow": {"todo_gate"}, "amp": {"enabled", "effort", "poll_seconds"},
+              "agent_home": {"path", "rules", "skill_sources", "skill_targets"}}
     for section, keys in fields.items():
         part = value.get(section)
         if not isinstance(part, dict) or any(k not in keys and not k.startswith("_doc") for k in part):
             raise ConfigError(f"invalid configuration section: {section}")
+    home = value["agent_home"]
+    if not isinstance(home.get("path"), str) or not home["path"].strip():
+        raise ConfigError("agent_home.path must be a nonempty string")
+    if not isinstance(home.get("rules"), dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in home["rules"].items()):
+        raise ConfigError("agent_home.rules must map link paths to source paths")
+    for key in ("skill_sources", "skill_targets"):
+        if not isinstance(home.get(key), list) or not all(isinstance(v, str) and v.strip() for v in home[key]):
+            raise ConfigError(f"agent_home.{key} must be a list of paths")
     if value["workflow"].get("todo_gate") not in ("audit", "enforce"):
         raise ConfigError("workflow.todo_gate must be audit or enforce")
     if value["amp"].get("effort") not in ("low", "medium", "high", "xhigh", "max", "ultra"):
@@ -236,7 +256,7 @@ def load(file: Path | None = None) -> dict[str, Any]:
             value["telemetry"].update(legacy_collection(stored))
             return validate(value)
         # Sections added after a file was written start from their defaults.
-        for section in ("sites", "workflow", "amp", "hooks"):
+        for section in ("sites", "workflow", "amp", "hooks", "agent_home"):
             if section not in stored:
                 stored[section] = copy.deepcopy(DEFAULTS[section])
         for section in SECTIONS:

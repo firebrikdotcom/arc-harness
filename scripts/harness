@@ -92,6 +92,7 @@ usage() {
   info "  decision evaluate|consume|outcome|status  TypeSafe judgment lifecycle."
   info "  config show|init|update  Shared documented runtime toggles (config.json)."
   info "  sites doctor|publish PATH ROUTE [NAME]|list"
+  info "  agent-home status|link|show-config"
   info "                       Publish or update a Firebrik Sites page with proof; doctor names what is missing."
   info "  tasks check|projects|lists|todos|get|seed|login|refresh|comment|complete|run ..."
   info "                       Task managers (Basecamp first): read items, seed a bounded packet, delegated runs."
@@ -1729,6 +1730,9 @@ case "$COMMAND" in
     ;;
   sites)
     exec bash "$SCRIPT_DIR/sites.sh" "$@"
+    ;;
+  agent-home)
+    exec python3 "$SCRIPT_DIR/agent_home.py" "$@"
     ;;
   tasks)
     # Attachable agents live in the audit service; every other subcommand is the Python driver.

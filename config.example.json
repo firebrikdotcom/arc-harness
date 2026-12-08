@@ -105,5 +105,24 @@
     "_doc_url": "Sites host; its MCP endpoint is URL/mcp/sites.",
     "token_file": "~/.config/firebrik-sites/token",
     "_doc_token_file": "File holding a personal API token from Settings > API tokens; FIREBRIK_SITES_TOKEN overrides it."
+  },
+  "agent_home": {
+    "_doc": "Where the global agent rules and skills live; harness agent-home link creates the links from it (docs/agent-home.md).",
+    "path": "~/.config/harness/agent-home",
+    "_doc_path": "Folder that owns the rules and skills; relative paths in rules and skill_sources start here.",
+    "rules": {
+      "~/.claude/CLAUDE.md": "rules/CLAUDE.md",
+      "~/.codex/AGENTS.md": "rules/AGENTS.md"
+    },
+    "_doc_rules": "Link path -> source file.",
+    "skill_sources": [
+      "skills"
+    ],
+    "_doc_skill_sources": "Folders whose child folders holding SKILL.md are skills; the first source wins a name.",
+    "skill_targets": [
+      "~/.claude/skills",
+      "~/.codex/skills"
+    ],
+    "_doc_skill_targets": "Folders the agents load skills from; each skill gets a link in each."
   }
 }
