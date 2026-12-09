@@ -203,6 +203,11 @@ them, and agents cannot redirect the workflow state, dispatch database or config
 dispatcher reads, or set session IDs. Every orb therefore leaves a dispatch record and
 a saved thread export.
 
+To start an orb thread inside an Amp Space, pass `--space <Space URL or id>` to
+`scripts/role_dispatch.py create` (accepted: `https://ampcode.com/threads/T-<id>` or a bare `T-<id>`).
+The dispatcher adds `--space=<value>` to the orb launch and records it in the audit record;
+the Space never enters the packet. Workers not on an orb ignore it (`space_note` in the result).
+
 ### How it runs
 
 `dispatch execute` sends the packet on stdin to `amp -ox` (stdin because execute

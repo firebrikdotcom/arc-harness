@@ -50,7 +50,7 @@ import permit
 def denied(command):
     return permit.check_command(command, root, str(root)) is not None
 for command in ("amp -ox 'do it'", "cd /x && /usr/local/bin/amp --title t -ox", "amp --orb-execute -x hi",
-                "amp -x hi --executor orb", "amp -x hi --executor=orb", "echo '{}' | python3 scripts/workflow_gate.py claude-code",
+                "amp -x hi --executor orb", "amp -ox hi --space S-1", "amp -x hi --executor=orb", "echo '{}' | python3 scripts/workflow_gate.py claude-code",
                 "scripts/workflow_gate.py claude-code", "env amp -ox hi", "nohup amp -ox hi", "timeout 900 amp -ox hi",
                 "bash -c 'amp -ox hi'", "sh -c \"cd /tmp; amp -ox hi\"", "echo hi | xargs amp -ox",
                 "env python3 scripts/workflow_gate.py", "timeout 5 /usr/bin/python3 -I scripts/workflow_gate.py",
@@ -58,7 +58,7 @@ for command in ("amp -ox 'do it'", "cd /x && /usr/local/bin/amp --title t -ox", 
                 "HARNESS_WORKFLOW_STATE=/tmp/x.sqlite python3 scripts/role_dispatch.py create",
                 "export HARNESS_SESSION_ID=other", "CLAUDE_SESSION_ID=other python3 x.py"):
     assert denied(command), command
-for command in ("amp threads export T-1", "amp -x 'local run'", "grep -n orb scripts/workflow_gate.py",
+for command in ("amp threads export T-1", "amp -x 'local run'", "amp -x hi --space S-1", "grep -n orb scripts/workflow_gate.py",
                 "sed -n 1,20p scripts/workflow_gate.py", "python3 tests/test_workflow_audit.py", "amp projects status",
                 "HARNESS_SESSION_ID= sh tests/x.sh", "git commit -m 'Deny amp -ox; start orbs via the dispatcher'"):
     assert not denied(command), command

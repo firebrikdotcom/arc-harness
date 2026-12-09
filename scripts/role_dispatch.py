@@ -203,11 +203,12 @@ def workers(db, run_id):
     return [json.loads(row['data']) for row in db.execute('SELECT data FROM workers WHERE run=? ORDER BY rowid', (run_id,))]
 
 
-def create(plan: dict, project: Path, session_id: str) -> dict:
+def create(plan: dict, project: Path, session_id: str, space=None) -> dict:
     config = harness_config.load()['dispatch']
     if not config['enabled']:
         return {'status': 'disabled'}
     project = project.resolve(strict=True)
+    space = amp_space(space) if space is not None else None
     validated = validate(plan, project, config)
     import workflow_audit
     with workflow_audit.context_db() as workflow_db:
@@ -254,6 +255,12 @@ def create(plan: dict, project: Path, session_id: str) -> dict:
         if config['profiles'][choice]['provider'] == 'amp' and not amp['enabled']:
             raise ValueError('amp orb delegation is disabled; set amp.enabled to use amp profiles')
         w.update(profile=config['profiles'][choice], profile_id=choice, status='queued', queued_at=time.time(), context_bytes=len(json.dumps(w).encode()))
+    ignored = False
+    for w in validated:
+        if space and w['profile']['provider'] == 'amp':
+            w['orb_space'] = space
+        elif space:
+            ignored = True
     with connection() as db:
         db.execute('INSERT INTO runs (id,project,session,status,created,request_id,assessment) VALUES (?,?,?,?,?,?,?)',
                    (*[run[k] for k in ('id', 'project', 'session', 'status', 'created', 'request_id')], json.dumps(assessed)))
@@ -261,7 +268,10 @@ def create(plan: dict, project: Path, session_id: str) -> dict:
             db.execute('INSERT INTO workers VALUES (?,?,?,?)', (run['id'], w['id'], w['status'], json.dumps(w)))
             emit('worker_planned', run, w)
     emit('run_created', run)
-    return {'run_id': run['id'], 'status': 'active'}
+    result = {'run_id': run['id'], 'status': 'active'}
+    if ignored:
+        result['space_note'] = 'ignored: worker not on an orb'
+    return result
 
 
 def measure(run_id, result):
@@ -344,6 +354,22 @@ def integrate(run_id, worker_id):
 
 def amp_settings():
     return harness_config.load().get('amp') or {'enabled': False, 'effort': 'medium', 'poll_seconds': 10}
+
+
+SPACE_URL = re.compile(r'https://ampcode\.com/threads/(T-[A-Za-z0-9][A-Za-z0-9_-]{0,97})')
+SPACE_ID = re.compile(r'T-[A-Za-z0-9][A-Za-z0-9_-]{0,97}')
+
+
+def amp_space(value):
+    """Normalize an Amp Space URL or id for `amp --space`; anything else is refused."""
+    if not isinstance(value, str):
+        raise ValueError('space must be a string')
+    value = value.strip()
+    if not value or len(value) > 200:
+        raise ValueError('space must be 1-200 characters')
+    if not (SPACE_URL.fullmatch(value) or SPACE_ID.fullmatch(value)):
+        raise ValueError('space must be https://ampcode.com/threads/T-<id> or a bare T-<id>')
+    return value
 
 
 def orb_profile(amp):
@@ -1021,7 +1047,7 @@ def _orb_owned(run_id, worker_id, run, w, poll, timeout, limit):
         return
     # The packet goes on stdin: amp execute mode times out reading a long argument.
     launched = amp_cli('-ox', '-m', AMP_MODES[w['profile']['effort']], '--title', 'harness ' + run['id'][:10] + ' ' + w['id'], '-l', 'harness-dispatch',
-                       stdin=prompt, cwd=run['project'])
+                       *(['--space=' + w['orb_space']] if w.get('orb_space') else []), stdin=prompt, cwd=run['project'])
     found = THREAD_URL.search(launched.stdout)
     if launched.returncode != 0 or not found:
         raise ValueError('amp did not start an orb thread: ' + (launched.stderr or launched.stdout).strip()[-300:])
@@ -1065,7 +1091,7 @@ def _orb_owned(run_id, worker_id, run, w, poll, timeout, limit):
     report = parse_terminal_report(text) or {'status': 'failed', 'evidence': 'No terminal acceptance report returned'}
     reported = report.pop('audit', None)
     claimed = {orb_path(f) for f in reported.get('files_written', []) if isinstance(f, str)} if isinstance(reported, dict) else set()
-    report['audit'] = {'thread_url': w['thread_url'], 'export': str(artifact), 'export_sha256': hashlib.sha256(raw).hexdigest(),
+    report['audit'] = {'thread_url': w['thread_url'], 'space': w.get('orb_space'), 'export': str(artifact), 'export_sha256': hashlib.sha256(raw).hexdigest(),
                        'reported': reported, 'observed': observed, 'unreported_files': sorted(set(observed['files_written']) - claimed)}
     if w['access'] == 'edit' and report.get('status') == 'completed':
         try:
@@ -1114,12 +1140,15 @@ def main():
     parser.add_argument('--text')
     parser.add_argument('--acknowledged', action='store_true')
     parser.add_argument('--evidence')
+    parser.add_argument('--space', help='Amp Space URL or id for an orb thread (create only)')
     args = parser.parse_args()
     try:
+        if args.space is not None and args.action != 'create':
+            raise ValueError('--space is only valid with create')
         if args.action == 'create':
             if not args.plan or not args.session_id:
                 raise ValueError('create requires --plan and exact --session-id')
-            value = create(json.loads(args.plan.read_text()), args.project, args.session_id)
+            value = create(json.loads(args.plan.read_text()), args.project, args.session_id, space=args.space)
         else:
             if not args.run:
                 raise ValueError('--run is required')

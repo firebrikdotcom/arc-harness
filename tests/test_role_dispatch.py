@@ -38,8 +38,8 @@ class DispatcherTest(unittest.TestCase):
         value = {'id': name, 'role': 'explorer', 'responsibility': 'Inspect one bounded concern', 'acceptance': ['Evidence checked'], 'owned_paths': ['source.txt'], 'context': 'Small context', 'dependencies': [], 'access': 'read', 'profiles': ['scan']}
         value.update(changes)
         return value
-    def create(self, *workers):
-        return d.create({'workers': list(workers), 'assessment': self.assessment(), 'request_id': 'request-a'}, self.project, 'session')['run_id']
+    def create(self, *workers, space=None):
+        return d.create({'workers': list(workers), 'assessment': self.assessment(), 'request_id': 'request-a'}, self.project, 'session', space=space)['run_id']
     def assessment(self, strategy='delegate'):
         return {'task_size': 'substantial', 'strategy': strategy, 'reason': 'Independent bounded inspection' if strategy == 'delegate' else 'Coupled change needs shared context', 'model_fit': 'Native smaller model fits inspection; parent verifies', 'latency_tradeoff': 'Run independent inspection concurrently to offset setup cost'}
     def complete(self, run, name='one'):
@@ -552,9 +552,9 @@ class AmpOrbTest(unittest.TestCase):
         d.git(self.project, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
         d.git(self.project, 'fetch', '-q', 'origin')
 
-    def orb_run(self, mode, access='read'):
+    def orb_run(self, mode, access='read', space=None):
         os.environ['FAKE_AMP_MODE'] = mode
-        run = self.create(self.worker(access=access))  # Lists only the native profile; the orb comes first.
+        run = self.create(self.worker(access=access), space=space)  # Lists only the native profile; the orb comes first.
         handoff = d.next_workers(run)['workers']
         if handoff:
             self.assertEqual(handoff[0]['provider'], 'amp')
@@ -622,6 +622,37 @@ class AmpOrbTest(unittest.TestCase):
         self.assertEqual(audit['reported']['commands'][0]['cmd'], 'cat source.txt')
         self.assertEqual(audit['observed']['commands'], ['cat source.txt'])
         self.assertEqual((worker['input_tokens'], worker['cached_input_tokens'], worker['output_tokens'], worker['total_tokens']), (200, 160, 20, 220))
+
+    def test_space_url_is_passed_to_the_orb_but_not_the_prompt(self):
+        url = 'https://ampcode.com/threads/T-01a25c09-4b40-771a-a0fa-5a81cf968558'
+        _, worker = self.orb_run('read', space=' ' + url + ' ')
+        self.assertEqual(worker['orb_space'], url)
+        self.assertIn('--space=' + url, json.loads((self.state / 'argv.json').read_text()))
+        self.assertNotIn('T-01a25c09', (self.state / 'prompt.txt').read_text())
+        self.assertEqual(worker['result']['audit']['space'], url)
+
+    def test_bare_space_id_is_accepted_and_no_space_means_no_flag(self):
+        _, worker = self.orb_run('read', space='T-01a25c09-4b40')
+        self.assertIn('--space=T-01a25c09-4b40', json.loads((self.state / 'argv.json').read_text()))
+        self.orb_run('read')
+        self.assertFalse([a for a in json.loads((self.state / 'argv.json').read_text()) if a.startswith('--space')])
+
+    def test_bad_spaces_are_rejected_before_a_run_exists(self):
+        for bad in ('-x', '--help', 'a b', 'https://evil.com/threads/T-x', 'https://u@ampcode.com/threads/T-x', 'https://ampcode.com/threads/T-x?a=1', 'https://ampcode.com/threads/T-x#f', 'https://ampcode.com/spaces/T-x', 'S-1', '', '  ', 'S-1\n--x', 'a' * 201, 5):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.create(self.worker(), space=bad)
+        with d.connection() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM runs').fetchone()[0], 0)
+
+    def test_space_is_ignored_by_workers_not_on_an_orb(self):
+        self.amp['enabled'] = False
+        result = d.create({'workers': [self.worker()], 'assessment': self.assessment(), 'request_id': 'request-a'}, self.project, 'session', space='T-01a25c09-4b40')
+        self.assertEqual(result['space_note'], 'ignored: worker not on an orb')
+        self.assertNotIn('orb_space', d.status(result['run_id'])['workers'][0])
+
+    def test_space_flag_is_only_valid_with_create(self):
+        with patch.object(sys, 'argv', ['role_dispatch.py', 'status', '--run', 'x', '--space', 'S-1']), self.assertRaises(SystemExit):
+            d.main()
 
     def test_edit_worker_branch_is_fetched_into_owned_paths_and_integrates(self):
         hook = self.project / '.git/hooks/pre-commit'
