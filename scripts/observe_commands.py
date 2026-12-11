@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Observe repeated command digests within the exact native session's run."""
 
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path

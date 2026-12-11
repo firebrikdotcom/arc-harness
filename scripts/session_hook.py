@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Bind a native lifecycle payload before invoking an existing shell hook."""
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import shlex

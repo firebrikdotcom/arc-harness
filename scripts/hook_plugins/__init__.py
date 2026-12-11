@@ -20,6 +20,7 @@ ORDER = [
     "jev_failure",
     "jev_effort",
     "jev_handoff",
+    "review_approval",
     "audit",
 ]
 

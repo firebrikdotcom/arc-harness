@@ -1,0 +1,11 @@
+{
+  "goal": "Let the guard pass a harness bookkeeping call followed by an output filter (2>&1, | tail/head N, | grep PATTERN), so `scripts/harness plan start 2>&1 | tail -5` opens a run instead of being refused.",
+  "deliverables": ["scripts/permit.py", "tests/permit.sh"],
+  "constraints": ["Only a trailing filter is accepted; any other redirect, pipe, substitution or second command is still refused.", "Human-only commands stay refused."],
+  "non_goals": [
+    {"description": "Do not change the hook script or the denylist.", "paths": ["scripts/hooks/", "schemas/"]}
+  ],
+  "acceptance": [
+    {"id": "permit", "criterion": "Guard unit tests pass, including the new filter cases", "command": ["sh", "tests/permit.sh"]}
+  ]
+}

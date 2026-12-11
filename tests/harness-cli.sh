@@ -193,6 +193,41 @@ expect_output "Native chat approval receipt consumed"
 run 0 review "done"
 expect_output "Run complete"
 unset CODEX_THREAD_ID HARNESS_WORKFLOW_STATE HARNESS_CONFIRM_TTY
+
+# With the todo gate switched off, the dispatcher still records a chat approval.
+new_case
+CODEX_THREAD_ID=fixture-chat-gate-off
+export CODEX_THREAD_ID
+HARNESS_CONFIRM_TTY=$TMP_ROOT/no-such-terminal
+export HARNESS_CONFIRM_TTY
+mkdir -p "$TMP_ROOT/gate-off-config/harness"
+printf '{"hooks":{"workflow_gate":false,"workflow_audit":false,"session_startup":false,"command_observer":false,"failure_tracking":false,"worktree_cleanup":false,"session_log_cleanup":false,"phase_guard":false}}\n' \
+  > "$TMP_ROOT/gate-off-config/harness/config.json"
+HARNESS_WORKFLOW_STATE=$TMP_ROOT/workflow-state-gate-off.sqlite
+export HARNESS_WORKFLOW_STATE
+run 0 workflow todo plan --items '[{"id":"chat-review","description":"Exercise chat review approval","criterion":"Native receipt is consumed"}]' --reason "gate-off approval fixture"
+run 0 workflow todo update --id chat-review --status in_progress --reason "gate-off approval fixture"
+run 0 plan start
+run 0 contract waive "fixture task"
+run 0 plan "done"
+run 0 build start
+record verify 0
+run 0 build "done"
+run 0 review start
+record review 0
+printf '{"tree_hash":"%s","reviewer":"x","verdict":"approve","findings":[]}\n' "$(sh "$HARNESS_ROOT_UNDER_TEST/scripts/tree-hash.sh" "$FIXTURE")" > "$TMP_ROOT/self.json"
+run 4 review submit "$TMP_ROOT/self.json"
+expect_output "Review approval is pending"
+printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s","prompt":"approved"}\n' \
+  "$CODEX_THREAD_ID" "$FIXTURE" \
+  | XDG_CONFIG_HOME="$TMP_ROOT/gate-off-config" HARNESS_DB_ROOT="$HARNESS_DB_ROOT" \
+    python3 "$HARNESS_ROOT_UNDER_TEST/scripts/hook_dispatch.py" --agent claude-code > "$OUT" 2>&1 || :
+run 0 workflow todo confirm --reason "gate-off approval fixture"
+run 0 review submit "$TMP_ROOT/self.json"
+expect_output "Native chat approval receipt consumed"
+run 0 review "done"
+expect_output "Run complete"
+unset CODEX_THREAD_ID HARNESS_WORKFLOW_STATE HARNESS_CONFIRM_TTY
 HARNESS_CONFIRM_TTY=$TMP_ROOT/confirm
 export HARNESS_CONFIRM_TTY
 

@@ -85,7 +85,7 @@ INDIRECT = {"script", "flock", "parallel", "expect", "unbuffer", "tmux", "screen
             "busybox", "watch", "entr", "chronic", "ionice", "chrt", "taskset", "unshare", "firejail"}
 HUMAN_WORDS = re.compile(r"(^|\s)(abort|failure|launch|review\s+submit)(\s|$)")
 # The same for runtime-only commands handed to such a program as one string.
-RUNTIME_WORDS = re.compile(r"workflow_gate\.py|(^|[\s'\"/])amp\s.*(-ox|--orb-execute|--executor[=\s]+orb)\b")
+RUNTIME_WORDS = re.compile(r"(?:workflow_gate|hook_dispatch)\.py|(^|[\s'\"/])amp\s.*(-ox|--orb-execute|--executor[=\s]+orb)\b")
 
 
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*\+?=")
@@ -247,7 +247,8 @@ def runtime_only(words: list[str], position: int) -> str | None:
     dispatcher, which checks the person asked for one. Judged on parsed words, so env,
     nohup, timeout, xargs, sh -c and the like do not hide them."""
     name = os.path.basename(words[position])
-    if name == "workflow_gate.py" and (position == 0 or any(PYTHON.fullmatch(os.path.basename(w)) for w in words[:position])):
+    if name in ("workflow_gate.py", "hook_dispatch.py") and (position == 0 or any(PYTHON.fullmatch(os.path.basename(w)) for w in words[:position])):
+        # A piped payload would pass for the person's prompt (a review approval, a waiver).
         return "runs the prompt hook, which only the agent runtime runs"
     rest = words[position + 1:]
     if name == "amp" and any(w in ("-ox", "--orb-execute", "--executor=orb") or (w == "--executor" and rest[i + 1:i + 2] == ["orb"])
@@ -877,6 +878,22 @@ def project_targets(command: str, project: Path, cwd: str) -> list[str]:
     return found
 
 
+# `2>&1`, then at most one pipe into `tail`/`head` with a line count or into
+# `grep` with flags and one plain pattern, at the very end of the command.
+OUTPUT_FILTER = re.compile(
+    r"(?:[ \t]+2>&1)?"
+    r"(?:[ \t]*\|[ \t]*(?:(?:tail|head)(?:[ \t]+-(?:n[ \t]*)?\d+)?"
+    r"|grep(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:'[^'\n]*'|\"[^\"$`\\\n]*\"|[\w.:/=-]+)))?"
+    r"[ \t]*$"
+)
+
+
+def strip_output_filter(command: str) -> str:
+    """The command without a trailing read-only output filter, when it has one."""
+    match = OUTPUT_FILTER.search(command)
+    return command[: match.start()] if match and match.start() > 0 else command
+
+
 def harness_call(command: str, project: Path, cwd: str) -> str:
     """pass: one plain call of this harness's bookkeeping CLI that the guard lets
     through; human: a command that is a person's to run, anywhere in the command
@@ -888,6 +905,8 @@ def harness_call(command: str, project: Path, cwd: str) -> str:
     except Unparseable:
         if re.search(r"harness|knowledge-trust", command):
             return "no"
+    # A trailing output filter only shapes what the agent reads; it writes nothing.
+    command = strip_output_filter(command)
     if any(char in command for char in "$`<>\n\\"):
         return "no"
     try:

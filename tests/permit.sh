@@ -26,6 +26,13 @@ allow_path() {
 }
 
 deny_cmd 'rm -rf /'
+# Only the agent runtime runs the hook dispatcher: a piped payload would pass for the
+# person's prompt, such as a review approval.
+deny_cmd 'python3 scripts/hook_dispatch.py --agent claude-code < p.json'
+deny_cmd 'cat p.json | python3 scripts/hook_dispatch.py --agent claude-code'
+deny_cmd 'scripts/hook_dispatch.py --agent claude-code < p.json'
+deny_cmd 'env X=1 python3 scripts/hook_dispatch.py --agent claude-code'
+allow_cmd 'grep -n hook_dispatch scripts/hook_plugins/__init__.py'
 deny_cmd 'rm -rf /*'
 deny_cmd 'rm -rf ~'
 deny_cmd 'rm -rf ..'
@@ -209,6 +216,18 @@ call_kind human 'scripts/harness --session-id abc abort'
 call_kind human 'true && scripts/harness launch --state t.json'
 call_kind no 'scripts/harness budget --thread x --tokens 5'
 call_kind no '/tmp/evil/scripts/harness status'
+# A trailing read-only output filter keeps a bookkeeping call passable.
+call_kind pass 'scripts/harness status 2>&1'
+call_kind pass 'scripts/harness plan start 2>&1 | tail -5'
+call_kind pass 'scripts/harness status | head -n 3'
+call_kind pass "scripts/harness status | grep -i 'phase'"
+call_kind no 'scripts/harness status > out.txt'
+call_kind no 'scripts/harness status | tail -5 > x'
+call_kind no 'scripts/harness status | tail -f'
+# shellcheck disable=SC2016 # the substitution must stay literal for the guard to see
+call_kind no 'scripts/harness status | grep "$(id)"'
+call_kind no 'scripts/harness budget --thread x --tokens 5 | tail -5'
+call_kind human 'scripts/harness abort 2>&1 | tail -5'
 call_kind no 'scripts/harness workflow todo show --session-id other'
 call_kind no 'scripts/harness --session-id=other status'
 [ "$(env -u HARNESS_SESSION_ID python3 "$PY_PERMIT" harness-call --command 'scripts/harness --session-id abc status' --project "$HARNESS_ROOT_UNDER_TEST" --cwd "$HARNESS_ROOT_UNDER_TEST")" = no ] \
