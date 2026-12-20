@@ -124,5 +124,10 @@
       "~/.codex/skills"
     ],
     "_doc_skill_targets": "Folders the agents load skills from; each skill gets a link in each."
+  },
+  "directives": {
+    "_doc": "Owner directives every Claude Code and Codex session reads: scripts/install-directives.py copies them into a marked block of ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md at each session start. Empty = off.",
+    "sources": [],
+    "_doc_sources": "Absolute or ~/ paths: a directory (its *.md files, sorted) or one .md file. Edit the files there, never the block. After emptying this, run scripts/install-directives.py once to remove the block."
   }
 }

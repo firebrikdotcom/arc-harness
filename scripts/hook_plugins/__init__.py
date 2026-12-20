@@ -14,6 +14,7 @@ ORDER = [
     "jev_search",
     "jev_depth",
     "session_startup",
+    "directives",
     "session_log_cleanup",
     "worktree_cleanup",
     "failure_tracking",

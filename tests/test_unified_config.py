@@ -144,6 +144,20 @@ class ConfigTests(unittest.TestCase):
             config.update("dispatch", {"profiles": {**profiles, "orb": {**orb, "command": ["amp", "-x"]}}})
         self.assertEqual(config.load()["amp"]["poll_seconds"], 3, "a rejected update changes nothing")
 
+    def test_directives_section_defaults_empty_for_older_files_and_is_validated(self):
+        config.update()
+        value = json.loads(config.path().read_text())
+        del value["directives"]
+        config.path().write_text(json.dumps(value))
+        self.assertEqual(config.load()["directives"]["sources"], [])
+        config.update("directives", {"sources": ["/vault/directives", "~/rules/one.md"]})
+        self.assertEqual(config.load()["directives"]["sources"], ["/vault/directives", "~/rules/one.md"])
+        for bad in ({"sources": "/vault"}, {"sources": ["relative"]}, {"sources": [3]}, {"sources": ["/a\nb"]},
+                    {"sources": ["/x"] * 33}, {"paths": []}):
+            with self.assertRaises(config.ConfigError, msg=bad):
+                config.update("directives", bad)
+        self.assertEqual(config.load()["directives"]["sources"], ["/vault/directives", "~/rules/one.md"])
+
     def test_context_switch_defaults_off_and_needs_workflow_collection(self):
         config.update()
         self.assertIs(config.load()["telemetry"]["workflow_context"], False)

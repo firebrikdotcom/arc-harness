@@ -1,0 +1,13 @@
+{
+  "goal": "Owner-customizable agent directives kept in the owner's vault reach every Claude Code and Codex session through a marked harness-directives block in the global guides, refreshed at session start.",
+  "deliverables": ["scripts/install-directives.py", "scripts/hook_plugins/directives.py", "scripts/hook_plugins/__init__.py", "scripts/harness_config.py", "tests/install-directives.sh", "tests/test_unified_config.py", "README.md", "docs/setup.md", "config.example.json", "progress.md"],
+  "constraints": ["No new hooks.* switch (pinned releases and the dashboard reject unknown hooks keys); the directives section itself is the switch.", "Never touch guide text outside the marked block.", "A missing source writes nothing.", "Directive files are never edited."],
+  "non_goals": [
+    {"description": "No change to the efficiency rules or their installer.", "paths": ["scripts/install-efficiency-rules.sh", "docs/agent-efficiency.md"]},
+    {"description": "No change to the updater or the Rust services.", "paths": ["services/"]}
+  ],
+  "acceptance": [
+    {"id": "installer", "criterion": "install, refresh, remove, empty, missing, idempotence, placement and preservation all hold", "command": ["sh", "tests/install-directives.sh"]},
+    {"id": "config", "criterion": "the directives section is validated", "command": ["python3", "tests/test_unified_config.py"]}
+  ]
+}
