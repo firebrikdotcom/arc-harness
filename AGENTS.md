@@ -63,6 +63,8 @@ ln -sf "$PWD/bin/codex-nohooks" ~/.local/bin/codex-nohooks
 - Execute permitted harness commands and project commands yourself through the available shell tools; never ask the user to paste a command into another terminal just because a run is missing or a process needs to stay alive. Use a persistent tool session for long-running test services. Keep protected global settings human-controlled, but run a task-owned test wrapper yourself when it scopes a scratch setting to its child process. If a gate blocks a command, report the exact block and use its supported invocation.
 - For review submission, show the independent findings and ask for the chat reply `approved` (or `approve review RUN_ID`); only after that reply, run `review submit FILE --chat-approved RUN_ID` yourself. Terminal confirmation remains available for direct human submissions.
 - Follow existing patterns; keep the change to the contract's scope.
+- Keep a framework's or tool's default behaviour. Any departure (a wrapper, an extra guard, another login or role, different setup) is the user's decision: state the default, the change and why, and ask before building it.
+- A brief to a subagent holds only what the user asked for; mark anything you add as a proposal for the user. A review finding whose fix would leave a default or widen the scope goes to the user, not straight into a fix.
 - Preserve user changes and unrelated files.
 - Report exactly what ran and its result; say what was skipped.
 
